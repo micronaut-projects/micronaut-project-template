@@ -1,44 +1,44 @@
 [
   {
     "name": "closed: cannot reproduce",
-    "color": "fbca04",
-    "description": "The issue cannot be reproduced"
+    "color": "cfd3d7",
+    "description": "Closed: the reported problem could not be reproduced with the details given"
   },
   {
     "name": "closed: duplicate",
     "color": "cfd3d7",
-    "description": "This issue or pull request already exists",
+    "description": "Closed: another issue or pull request already covers this",
     "aliases": [
       "duplicate"
     ]
   },
   {
     "name": "closed: invalid",
-    "color": "e4e669",
-    "description": "The issue doesn't seem right",
+    "color": "cfd3d7",
+    "description": "Closed: not a valid report, such as spam or an empty template",
     "aliases": [
       "invalid"
     ]
   },
   {
     "name": "closed: notabug",
-    "color": "21b2a1",
-    "description": "The issue is not a bug"
+    "color": "cfd3d7",
+    "description": "Closed: the behaviour is intended, or the feature already exists"
   },
   {
     "name": "closed: question",
-    "color": "bae585",
-    "description": "The issue is a question"
+    "color": "cfd3d7",
+    "description": "Closed: a usage question rather than a bug or a request, answered in the comments"
   },
   {
     "name": "closed: stale",
-    "color": "bfd4f2",
-    "description": ""
+    "color": "cfd3d7",
+    "description": "Closed after a long time without activity"
   },
   {
     "name": "closed: won't fix",
-    "color": "306da3",
-    "description": "The issue will not be worked on",
+    "color": "cfd3d7",
+    "description": "Closed: understood, but the team decided not to change it",
     "aliases": [
       "wontfix"
     ]
@@ -46,12 +46,12 @@
   {
     "name": "help wanted",
     "color": "008672",
-    "description": "Extra attention is needed"
+    "description": "The team welcomes a pull request from the community for this"
   },
   {
     "name": "info: good first issue",
     "color": "7057ff",
-    "description": "Good for newcomers",
+    "description": "Small and well scoped, a good first contribution",
     "aliases": [
       "good first issue"
     ]
@@ -59,113 +59,113 @@
   {
     "name": "info: workaround available",
     "color": "bfdadc",
-    "description": "A workaround is available for the issue"
+    "description": "A workaround is described in the comments"
   },
   {
     "name": "lang: groovy",
-    "color": "4298B8",
-    "description": "Issues or features specific to Groovy"
+    "color": "4298b8",
+    "description": "Specific to Groovy support"
   },
   {
     "name": "lang: kotlin",
-    "color": "e99695",
-    "description": "Issues or features specific to Kotlin"
+    "color": "a97bff",
+    "description": "Specific to Kotlin support, including KSP and kapt"
   },
   {
     "name": "relates-to: build",
     "color": "8ceadc",
-    "description": "label for issues related to the build file or CI"
+    "description": "Related to the Gradle build, CI workflows or publishing"
   },
   {
     "name": "relates-to: graal",
     "color": "ffa347",
-    "description": "",
+    "description": "Related to GraalVM native image",
     "aliases": [
       "graal"
     ]
   },
   {
     "name": "status: acknowledged",
-    "color": "1d76db",
-    "description": ""
+    "color": "0e8a16",
+    "description": "A maintainer accepted the issue for work"
   },
   {
     "name": "status: awaiting feedback",
-    "color": "f0ff6b",
-    "description": ""
+    "color": "fef2c0",
+    "description": "Waiting for an answer from the reporter"
   },
   {
     "name": "status: awaiting third-party",
-    "color": "ed84cd",
-    "description": "Awaiting changes to a third party library"
+    "color": "f9d0c4",
+    "description": "Blocked on a change in a third-party library"
   },
   {
     "name": "status: awaiting validation",
-    "color": "5319e7",
-    "description": "Waiting to be validated as a real issue"
+    "color": "fbca04",
+    "description": "New report, waiting for someone to confirm it is a real problem"
   },
   {
     "name": "status: example attached",
-    "color": "f95ce4",
-    "description": ""
+    "color": "c2e0c6",
+    "description": "The reporter attached a sample project that shows the problem"
   },
   {
     "name": "status: future consideration",
-    "color": "46a0f4",
-    "description": "The issue will be considered at a future date"
+    "color": "d4c5f9",
+    "description": "Not planned now, may be revisited later"
   },
   {
     "name": "status: in progress",
-    "color": "fbca04",
-    "description": ""
+    "color": "1d76db",
+    "description": "Someone is working on it"
   },
   {
     "name": "status: needs rebase",
-    "color": "ea7835",
-    "description": "This pull request needs rebased to another branch"
+    "color": "e99695",
+    "description": "The pull request must be rebased, or retargeted to another branch"
   },
   {
     "name": "status: next major version",
-    "color": "04a6ce",
-    "description": "The issue will be considered for the next major version"
+    "color": "5319e7",
+    "description": "Can only be done in the next major version, for example because it breaks compatibility"
   },
   {
     "name": "status: pr submitted",
-    "color": "47edb0",
-    "description": "A pull request has been submitted for the issue"
+    "color": "0075ca",
+    "description": "A pull request that addresses this is open"
   },
   {
     "name": "status: stale",
-    "color": "bfd4f2",
-    "description": ""
+    "color": "cfd3d7",
+    "description": "No activity for a long time; closed soon unless someone comments"
   },
   {
     "name": "status: under consideration",
-    "color": "c5def5",
-    "description": "The issue is being considered, but has not been accepted yet"
+    "color": "d4c5f9",
+    "description": "Being discussed, not accepted yet"
   },
   {
     "name": "status: validated",
-    "color": "89bfe5",
-    "description": "An issue that has been validated as being a bug"
+    "color": "2ea44f",
+    "description": "Confirmed as a real bug, with steps or a test that reproduce it"
   },
   {
     "name": "type: breaking",
-    "color": "fbca04",
-    "description": "Introduces a breaking change"
+    "color": "b60205",
+    "description": "Breaks compatibility for users: API, configuration or behaviour"
   },
   {
     "name": "type: bug",
     "color": "d73a4a",
-    "description": "Something isn't working",
+    "description": "Something does not work as documented or intended",
     "aliases": [
       "bug"
     ]
   },
   {
     "name": "type: dependency-upgrade",
-    "color": "727ac9",
-    "description": "Upgrade a dependency",
+    "color": "0366d6",
+    "description": "Upgrades a dependency or a build plugin",
     "aliases": [
       "dependency-upgrade",
       "dependencies"
@@ -173,13 +173,13 @@
   },
   {
     "name": "type: deprecated",
-    "color": "cfd3d7",
-    "description": "Something has been deprecated"
+    "color": "e4a11b",
+    "description": "Deprecates an API or option, which stays until the next major version"
   },
   {
     "name": "type: docs",
-    "color": "769100",
-    "description": "",
+    "color": "0e8a16",
+    "description": "Documentation only: the guide, Javadoc or README",
     "aliases": [
       "documentation"
     ]
@@ -187,73 +187,73 @@
   {
     "name": "type: enhancement",
     "color": "a2eeef",
-    "description": "New feature or request",
+    "description": "A new feature or capability",
     "aliases": [
       "enhancement"
     ]
   },
   {
     "name": "type: improvement",
-    "color": "017054",
-    "description": "A minor improvement to an existing feature"
+    "color": "7ed6df",
+    "description": "A small improvement to an existing feature"
   },
   {
     "name": "type: question",
-    "color": "db7ac3",
-    "description": "Further information is requested",
+    "color": "d876e3",
+    "description": "Asks how to use something rather than reporting a problem",
     "aliases": [
       "question"
     ]
   },
   {
     "name": "type: regression",
-    "color": "d85052",
-    "description": "A breaking change was introduced in a minor or patch release"
+    "color": "e11d21",
+    "description": "Worked in an earlier release and broke in a minor or patch release"
   },
   {
     "name": "type: removed",
-    "color": "d85052",
-    "description": "Something has been removed"
+    "color": "6e7781",
+    "description": "Removes an API or option, in a major version"
   },
   {
     "name": "type: task",
-    "color": "eaa4b3",
-    "description": "A task that needs to be completed"
+    "color": "c5def5",
+    "description": "Maintenance that is neither a fix nor a feature, such as refactoring or build work"
   },
   {
     "name": "priority: high",
-    "color": "eb5a46",
-    "description": "High priority"
+    "color": "b60205",
+    "description": "Needs attention soon: affects many users or blocks a release"
   },
   {
     "name": "priority: medium",
-    "color": "ff9f1a",
-    "description": "Medium priority"
+    "color": "d93f0b",
+    "description": "Should be addressed in an upcoming release"
   },
   {
     "name": "priority: low",
-    "color": "f2d600",
-    "description": "Low priority"
+    "color": "fef2c0",
+    "description": "Can wait until time allows"
   },
   {
     "name": "hacktoberfest-accepted",
-    "color": "fef2c0",
-    "description": "PR accepted for Hacktoberfest"
+    "color": "ff7518",
+    "description": "Accepted as a Hacktoberfest contribution"
   },
   {
     "name": "major change",
     "color": "eb5a46",
-    "description": "This item represents a major change in functionality and must be voted on before merging"
+    "description": "A major change in behaviour that the team votes on before merging"
   },
   {
     "name": "found by: fuzzing",
     "color": "cdb1ae",
-    "description": "This item was found by fuzzing"
+    "description": "Found by automated fuzz testing"
   },
   {
     "name": "relates-to: micronaut 5 prep",
     "color": "b33fa5",
-    "description": "label for issues related to micronaut 5 preparation"
+    "description": "Preparation work for Micronaut 5"
   },
   {
     "name": "ai-use: none",
