@@ -609,6 +609,124 @@ class RelabelledTest(unittest.TestCase):
         self.assertEqual(rt.AI_LABELS["agent-generated"], "ai-use: agent-generated")
 
 
+def typed(choice, probability, **tier):
+    """A Jev answer with a type answer: the tier of jev() plus ``type``."""
+    answer = jev(**tier) if tier else jev("T1", t1=0.9)
+    answer["type"] = {"choice": choice, "probabilities": {choice: probability}}
+    return answer
+
+
+class TypeTest(unittest.TestCase):
+    def test_global_type_rules(self):
+        criteria = EMPTY["types"]["criteria"]
+        self.assertEqual(sorted(criteria), ["bug", "dependency-upgrade", "docs", "enhancement", "improvement", "task"])
+        self.assertNotIn("breaking", criteria)
+        self.assertEqual(EMPTY["bots"]["renovate"]["type"], "dependency-upgrade")
+        labels = {label["name"] for label in json.load(open(os.path.join(os.path.dirname(_GLOBAL), "labels.json")))}
+        for name in list(criteria) + [EMPTY["bots"]["renovate"]["type"]]:
+            self.assertIn(rt.TYPE_PREFIX + name, labels)
+
+    def test_breaking_cannot_be_a_choice(self):
+        with self.assertRaisesRegex(ValueError, "breaking"):
+            rt.validate_rules(rt.merge_rules(EMPTY, {"types": {"criteria": {"breaking": "Breaks users."}}}))
+        with self.assertRaisesRegex(ValueError, "renovate"):
+            rt.validate_rules(rt.merge_rules(EMPTY, {"bots": {"renovate": {"type": "breaking"}}}))
+        with self.assertRaisesRegex(ValueError, "min_probability"):
+            rt.validate_rules(rt.merge_rules(EMPTY, {"types": {"min_probability": 0}}))
+
+    def test_type_question_only_when_asked(self):
+        self.assertNotIn("type", rt.jev_questions(EMPTY))
+        question = rt.jev_questions(EMPTY, ask_type=True)["type"]
+        self.assertEqual(question["type"], "choice")
+        self.assertEqual(question["criteria"], EMPTY["types"]["criteria"])
+        self.assertTrue(question["instructions"].endswith(rt.UNTRUSTED))
+        self.assertNotIn("type", rt.jev_questions(dict(EMPTY, types={}), ask_type=True))
+
+    def test_ask_jev_reads_the_type_answer(self):
+        sent = {}
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return json.dumps({"answers": {
+                    "tier": {"type": "choice", "choice": "T1", "probabilities": {"T1": 0.9}, "confidence": 0.9},
+                    "public_api": {"noul": 0.1}, "breaking": {"noul": 0.0},
+                    "type": {"type": "choice", "choice": "bug", "probabilities": {"bug": 0.8, "docs": 0.2}}}}).encode()
+
+        def opener(request, timeout):
+            sent["body"] = json.loads(request.data)
+            return Response()
+
+        answer = rt.ask_jev({"title": "t"}, "key", EMPTY, opener=opener, ask_type=True)
+        self.assertIn("type", sent["body"]["questions"])
+        self.assertEqual(answer["type"], {"choice": "bug", "probabilities": {"bug": 0.8, "docs": 0.2}})
+
+    def test_unsure_or_unknown_type_sets_no_label(self):
+        self.assertEqual(rt.jev_type({"choice": "bug", "probabilities": {"bug": 0.8}}, EMPTY)[0], "type: bug")
+        self.assertIsNone(rt.jev_type({"choice": "bug", "probabilities": {"bug": 0.5}}, EMPTY)[0])
+        self.assertIsNone(rt.jev_type({"choice": "breaking", "probabilities": {"breaking": 1.0}}, EMPTY)[0])
+        self.assertIsNone(rt.jev_type({"choice": None}, EMPTY)[0])
+
+    def test_type_rides_on_the_tier_request(self):
+        calls = []
+        original = rt.ask_jev
+        rt.ask_jev = lambda *args, **kwargs: calls.append(kwargs.get("ask_type")) or typed("docs", 0.9)
+        try:
+            pr = {"user": {"login": "someone"}, "title": "Docs", "body": ""}
+            files = [{"filename": "src/main/docs/guide/a.adoc"}]
+            first = rt.classify(pr, set(), files, EMPTY, ask_type=True)
+            self.assertEqual((first["type"], first["type_kept"], calls), ("type: docs", False, [True]))
+            again = rt.classify(pr, set(), files, EMPTY, cache=first["cache"], ask_type=True)
+            self.assertEqual((again["type"], calls), ("type: docs", [True]))
+            untyped = {"fingerprint": first["cache"]["fingerprint"], "answer": jev("T0", t0=1.0)}
+            kept = rt.classify(pr, set(), files, EMPTY, cache=untyped, ask_type=True)
+            self.assertEqual((kept["type"], kept["type_kept"], calls), (None, True, [True]))
+            previous = rt.classify(pr, set(), files, EMPTY, previous="T0", ask_type=True)
+            self.assertTrue(previous["type_kept"])
+            labelled = rt.classify(pr, set(), files, EMPTY, ask_type=False)
+            self.assertEqual((labelled["type"], labelled["type_kept"], calls), (None, True, [True, False]))
+        finally:
+            rt.ask_jev = original
+
+    def test_bots_get_their_type_without_jev(self):
+        def fail(*args, **kwargs):
+            raise AssertionError("Jev must not be asked")
+        original, rt.ask_jev = rt.ask_jev, fail
+        try:
+            files = [{"filename": "gradle/libs.versions.toml"}]
+            renovate = rt.classify({"user": {"login": "renovate[bot]"}, "body": ""}, set(), files, EMPTY, ask_type=True)
+            self.assertEqual((renovate["type"], renovate["type_kept"]), ("type: dependency-upgrade", False))
+            sync = rt.classify({"user": {"login": "micronaut-build"}, "body": ""}, set(), files, EMPTY, ask_type=True)
+            self.assertEqual((sync["type"], sync["type_kept"]), (None, True))
+        finally:
+            rt.ask_jev = original
+
+    def test_only_the_workflows_own_type_labels_change(self):
+        events = [labeled("type: docs", rt.WORKFLOW_ACTOR), labeled("type: bug", "sdelamo")]
+        ours, theirs = rt.type_label_owners(events, {"type: docs", "type: bug", "risk-tier: T1"})
+        self.assertEqual((ours, theirs), ({"type: docs"}, {"type: bug"}))
+        # Someone's type: label wins, and the workflow takes its own away.
+        self.assertEqual(rt.type_labels({"type": "type: task", "type_kept": False}, ours, theirs),
+                         (set(), {"type: docs"}))
+        # Jev's new answer replaces the workflow's label, and an unsure one removes it.
+        self.assertEqual(rt.type_labels({"type": "type: task", "type_kept": False}, ours, set()),
+                         ({"type: task"}, {"type: docs", "type: task"}))
+        self.assertEqual(rt.type_labels({"type": None, "type_kept": False}, ours, set()), (set(), {"type: docs"}))
+        self.assertEqual(rt.type_labels({"type": None, "type_kept": True}, ours, set()), (set(), set()))
+        # A type: label nobody can be traced to counts as a person's.
+        self.assertEqual(rt.type_label_owners([], {"type: bug"}), (set(), {"type: bug"}))
+
+    def test_summary_names_the_type(self):
+        result = rt.compute(["README.md"], set(), "", EMPTY, jev("T0", t0=1.0))
+        rt.with_type(result, typed("docs", 0.9), EMPTY, True)
+        self.assertIn("Type: `type: docs`, Jev answered docs (90%).", rt.summary(result, []))
+
+
 class FakeGitHub:
     def __init__(self, existing):
         self.existing = existing

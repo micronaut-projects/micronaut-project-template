@@ -72,6 +72,22 @@ paths = []
 # Labels that make a pull request T2 whatever Jev answers.
 labels = ["type: breaking"]
 
+[types]
+# Jev also picks the pull request's type: label, as one more question in the same request as the tier, so it costs no
+# extra call. It is only asked when the pull request has no type: label that a person added, and the workflow only
+# replaces type: labels it added itself. type: breaking is never one of the choices: it is a T2 label, so it stays a
+# maintainer's decision. The criteria are what Jev reads; each key is a label name without its "type: " prefix.
+# Jev's choice is labelled only when its probability reaches this; an unsure answer leaves no type: label.
+min_probability = 0.6
+
+[types.criteria]
+bug = "Fixes behaviour that is wrong: a crash, an error, a wrong result, or something that does not work as documented."
+improvement = "A small, compatible change to an existing feature: better performance, messages, defaults or ergonomics."
+enhancement = "Adds a new feature, API, configuration option or integration that users can use."
+docs = "Only documentation changes: the guide, Javadoc, README or other prose. No code users run changes."
+dependency-upgrade = "Changes the versions of dependencies, plugins or tools, with at most the code changes they need."
+task = "Build logic, CI, tests or repository maintenance that changes nothing users of the published artifacts see."
+
 [review]
 # Who the review-policy check asks to review T1 and T2 pull requests, picking the one with the fewest open review
 # requests in the organisation. Their approval always counts; anyone else's counts when they have write access.
@@ -90,3 +106,5 @@ logins = ["renovate[bot]"]
 # The tier of each Renovate update type, read from the update table of its description. A pull request that groups
 # several updates takes the highest tier among them. Update types not listed here, or that cannot be read, are T2.
 update_tiers = { major = "T2", minor = "T1", patch = "T0", digest = "T0", pin = "T0", pinDigest = "T0", lockFileMaintenance = "T0" }
+# The type: label of every Renovate pull request, set without asking Jev. Other bots get no type: label.
+type = "dependency-upgrade"
