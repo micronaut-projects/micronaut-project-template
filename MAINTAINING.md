@@ -177,6 +177,15 @@ A row that still lists several options, or is missing, counts as not declared.
   The labels are the classification of record, and Jev's tier is only a first guess. The AI reviewer double-checks
   it, and to reclassify a pull request the reviewer or a maintainer just relabels it, up or down. The workflow keeps
   any `risk-tier:` or `ai-use:` label that someone else added and only replaces its own.
+
+  The same Jev request also picks the pull request's `type:` label, so typing costs no extra call. Jev chooses
+  among the `[types.criteria]` of the global rules (`bug`, `improvement`, `enhancement`, `docs`,
+  `dependency-upgrade` and `task`), and the workflow sets the label only when that choice reaches
+  `[types] min_probability` (60%): an unsure answer leaves no `type:` label. `type: breaking` is never a choice,
+  since it makes a pull request T2; maintainers set it. The question is left out while the pull request has a
+  `type:` label that someone else added, and that label then wins: the workflow removes its own. Renovate pull
+  requests get `type: dependency-upgrade` without Jev, and other bots no type. A reused answer from before the type
+  question existed leaves the `type:` labels as they are.
 * **API or behaviour change**: `yes` when public API or user-visible behaviour changes. `yes` means T2.
 
 Every pull request gets an AI first pass before human review, reported as the "AI first pass" check. The AI reviewer
