@@ -28,7 +28,7 @@ Note that when the blockers are cleared, the awaiting labels need to be manually
 around this:
 
 * `status: validated`: the issue is ready to be being worked on.
-* `status: acknowledged` (possibly duplicate?).
+* `status: acknowledged`: a maintainer accepted the issue for work, before it is validated.
 * `status: in progress`: (could be removed, we assign issues to mark them being worked on)
 
 There are sometimes where we are not sure whether we want or can solve an issue. The labels about this are:
@@ -41,11 +41,10 @@ There are sometimes where we are not sure whether we want or can solve an issue.
 There are also a bunch of `relates-to` labels that can be used to further categorize issues. This is helpful in projects
 with a lot of issues, or projects where different people work on different parts or modules.
 
-The majority of the issues are defined in the
-[management](https://github.com/micronaut-projects/management/blob/master/labels.tf) repo, and propagated via Terraform.
-If you want new labels:
+The shared labels, with their colours and descriptions, are defined in `.github/labels.json` of the template repo
+and applied to every repo by the nightly org sync (see "Org sync" below). If you want new labels:
 
-* If they can be beneficial to several repos, send a pull request to the management repo.
+* If they can be beneficial to several repos, send a pull request that adds them to `.github/labels.json`.
 * If they are repo-specific, just go ahead and create them with the GitHub UI.
 
 Finally, issues (especially bugs) should be prioritized with either `priority: high`, `priority: medium` or
