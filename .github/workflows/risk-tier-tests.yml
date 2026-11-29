@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/risk-tier-tests.yml"
+      - ".github/workflows/issue-type.yml"
       - ".github/scripts/risk-tier.py"
       - ".github/risk-tiers.global.toml"
       - ".github/scripts/test_risk_tier.py"
@@ -45,3 +46,16 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
         run: python3 .github/scripts/risk-tier.py event --dry-run
+      - name: "🏷 Classify a sample external issue with Jev"
+        # The issue request, with its type and safety questions, as an issue-type run sends it, without changing
+        # anything. Issue #1 only supplies the label events the script reads.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+        run: |
+          cat > "$RUNNER_TEMP/issue.json" <<'JSON'
+          {"action": "opened", "issue": {"number": 1, "title": "Records with a compact constructor fail to deserialize",
+           "body": "Deserializing a record whose compact constructor validates its fields throws an exception.",
+           "labels": [], "author_association": "NONE", "user": {"login": "reporter", "type": "User"}}}
+          JSON
+          GITHUB_EVENT_PATH="$RUNNER_TEMP/issue.json" python3 .github/scripts/risk-tier.py issue --dry-run

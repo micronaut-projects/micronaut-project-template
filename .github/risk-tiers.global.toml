@@ -88,6 +88,30 @@ docs = "Only documentation changes: the guide, Javadoc, README or other prose. N
 dependency-upgrade = "Changes the versions of dependencies, plugins or tools, with at most the code changes they need."
 task = "Build logic, CI, tests or repository maintenance that changes nothing users of the published artifacts see."
 
+[issues]
+# The issue-type workflow asks Jev the type: label of each new or edited issue, with the criteria below, in one request.
+# It skips bots, issues whose type: label a person set, and edits that leave the title and description as they were.
+# Jev's choice is labelled only when its probability reaches this; an unsure answer leaves no type: label.
+min_probability = 0.6
+# For an issue opened by someone who is not a maintainer (owner, organisation member or collaborator), the same request
+# asks whether the issue is safe for the agents to work on. At or above this probability the workflow assigns the lead
+# maintainers, who decide with status: acknowledged whether the agents start. Below it nobody is assigned, and the
+# issue is triaged by people as before.
+safe_at = 0.7
+# The lead maintainers assigned to safe external issues. Empty means the owners of `*` in CODEOWNERS; teams are skipped.
+# A repository lists its own in its .github/risk-tiers.toml.
+lead_maintainers = []
+
+[issues.criteria]
+bug = "Reports behaviour that is wrong: a crash, an error, a wrong result, or something that does not work as documented."
+regression = "Reports something that worked in an earlier Micronaut release and fails after upgrading."
+improvement = "Asks for a small, compatible change to an existing feature: better performance, messages, defaults or ergonomics."
+enhancement = "Asks for a new feature, API, configuration option or integration."
+docs = "Reports a problem in, or asks for, documentation: the guide, Javadoc, README or samples."
+dependency-upgrade = "Asks to upgrade a dependency, plugin or tool, or reports that a dependency is outdated or vulnerable."
+task = "Build logic, CI, tests or repository maintenance that changes nothing users of the published artifacts see."
+question = "Asks how to use Micronaut or for help with an application, rather than reporting a defect or asking for a change."
+
 [review]
 # Who the review-policy check asks to review T1 and T2 pull requests, picking the one with the fewest open review
 # requests in the organisation. Their approval always counts; anyone else's counts when they have write access.
