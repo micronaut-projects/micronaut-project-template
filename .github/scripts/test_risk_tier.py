@@ -1064,6 +1064,155 @@ class RunIssueTest(unittest.TestCase):
         self.assertEqual(self.run_issue(self.opened("NONE", "edited", changes={"labels": {}}))[1], [])
 
 
+class FakeBackfillGitHub(FakeIssueGitHub):
+    def __init__(self, issues, current=None):
+        super().__init__()
+        self.issues, self.current, self.labelled, self.pages = issues, current or {}, [], 0
+
+    def request(self, method, path, data=None):
+        if method == "GET" and path.startswith("issues?"):
+            self.pages += 1
+            return self.issues, ""
+        if method == "GET" and path.startswith("issues/"):
+            number = int(path.split("/")[1])
+            return self.current.get(number, next(issue for issue in self.issues if issue["number"] == number)), ""
+        return super().request(method, path, data)
+
+    def add_label(self, number, name):
+        self.labelled.append((number, name))
+
+
+class RunBackfillTest(unittest.TestCase):
+    def issue(self, number, labels=(), user="reporter", user_type="User", pull_request=False, state="open",
+              created=None):
+        issue = {"number": number, "title": f"Issue {number}", "body": "Steps", "author_association": "NONE",
+                 "state": state, "labels": [{"name": name} for name in labels], "user": {"login": user, "type": user_type},
+                 "created_at": created or f"2026-01-{number + 1:02d}T00:00:00Z"}
+        if pull_request:
+            issue["pull_request"] = {"url": f"https://api.github.com/repos/micronaut-projects/x/pulls/{number}"}
+        return issue
+
+    def run_backfill(self, issues, *extra, current=None, answer="bug"):
+        github = FakeBackfillGitHub(issues, current)
+        sent, printed = [], []
+
+        def request(model, state, questions, api_key, *args):
+            sent.append(questions)
+            return {"answers": {"type": {"choice": answer, "probabilities": {answer: 0.9 if answer else 0.3}}}}
+
+        originals = rt.GitHub, rt.jev_request
+        rt.GitHub, rt.jev_request = (lambda *args: github), request
+        environment = dict(os.environ)
+        os.environ.update({"GITHUB_REPOSITORY": "micronaut-projects/x", "TYPESAFE_API_KEY": "key"})
+        os.environ.pop("GITHUB_STEP_SUMMARY", None)
+        import contextlib, io
+        output = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(rt.main(["--rules", _GLOBAL, "--repository-rules", "", "backfill", *extra]), 0)
+        finally:
+            rt.GitHub, rt.jev_request = originals
+            os.environ.clear()
+            os.environ.update(environment)
+        return github, sent, output.getvalue()
+
+    def test_labels_untyped_issues_up_to_the_limit_and_asks_the_type_only(self):
+        issues = [self.issue(5), self.issue(4, ["type: docs"]), self.issue(3, user="renovate[bot]", user_type="Bot"),
+                  self.issue(2, pull_request=True), self.issue(1, ["status: acknowledged"]), self.issue(0)]
+        github, sent, _ = self.run_backfill(issues, "--limit", "2")
+        self.assertEqual(github.labelled, [(5, "type: bug"), (1, "type: bug")])
+        self.assertEqual([list(questions) for questions in sent], [["type"], ["type"]])
+        self.assertEqual([post for post in github.posts if post[0] != "GET"], [], "nobody is assigned")
+        self.assertEqual(github.pages, 1, "the next page is not fetched once the batch is full")
+
+    def test_an_issue_typed_or_closed_meanwhile_is_left_alone(self):
+        typed = self.issue(5, ["type: docs"])
+        closed = self.issue(4, state="closed")
+        github, _, output = self.run_backfill([self.issue(5), self.issue(4)], current={5: typed, 4: closed})
+        self.assertEqual(github.labelled, [])
+        self.assertIn("#5: skipped, closed or typed meanwhile", output)
+
+    def test_after_continues_in_listing_order_past_an_issue_that_stays_untyped(self):
+        # #12 was transferred in: a higher number than #9, but created earlier, so it is listed after it.
+        issues = [self.issue(9, created="2026-03-01T00:00:00Z"), self.issue(12, created="2026-02-01T00:00:00Z")]
+        github, _, output = self.run_backfill(issues, "--limit", "1", answer=None)
+        self.assertEqual(github.labelled, [])
+        self.assertIn("Next run: --after 2026-03-01T00:00:00Z,9", output)
+        github, _, output = self.run_backfill(issues, "--limit", "1", "--after", "2026-03-01T00:00:00Z,9")
+        self.assertEqual(github.labelled, [(12, "type: bug")])
+        self.assertIn("Next run: --after 2026-02-01T00:00:00Z,12", output)
+
+    def test_a_full_batch_does_not_fetch_further_pages(self):
+        github = FakeBackfillGitHub([])
+        pages = [[self.issue(5), self.issue(3)], [self.issue(4, ["type: docs"])] * 3]
+
+        def request(method, path, data=None):
+            if method == "GET" and path.startswith(("issues?", "https://")):
+                github.pages += 1
+                return pages[github.pages - 1], ('<https://api.github.com/next>; rel="next"' if github.pages == 1 else "")
+            return FakeBackfillGitHub.request(github, method, path, data)
+
+        github.request = request
+        github.issues = pages[0]
+        originals = rt.GitHub, rt.jev_request
+        rt.GitHub = lambda *args: github
+        rt.jev_request = lambda *args: {"answers": {"type": {"choice": "bug", "probabilities": {"bug": 0.9}}}}
+        environment = dict(os.environ)
+        os.environ.update({"GITHUB_REPOSITORY": "micronaut-projects/x", "TYPESAFE_API_KEY": "key"})
+        os.environ.pop("GITHUB_STEP_SUMMARY", None)
+        import contextlib, io
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rt.main(["--rules", _GLOBAL, "--repository-rules", "", "backfill", "--limit", "1"])
+        finally:
+            rt.GitHub, rt.jev_request = originals
+            os.environ.clear()
+            os.environ.update(environment)
+        self.assertEqual(github.pages, 1)
+        self.assertEqual(github.labelled, [(5, "type: bug")])
+
+    def test_after_must_be_a_cursor(self):
+        for text in ("123", "typo,9", "2026-03-01,9", "2026-03-01T00:00:00Z,x"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                rt.parse_backfill_cursor(text)
+        self.assertEqual(rt.parse_backfill_cursor("2026-03-01T00:00:00Z,9"), ("2026-03-01T00:00:00Z", 9))
+
+    def test_issues_created_in_the_same_second_continue_in_number_order_across_pages(self):
+        # The API lists #9 before #12 although both were created in the same second, and the pair spans two pages.
+        same = "2026-03-01T00:00:00Z"
+        pages = [[self.issue(9, created=same)], [self.issue(12, created=same), self.issue(1)]]
+
+        def paged(github):
+            def request(method, path, data=None):
+                if method == "GET" and path.startswith(("issues?", "https://")):
+                    page = 0 if path.startswith("issues?") else 1
+                    return pages[page], ('<https://api.github.com/next>; rel="next"' if page == 0 else "")
+                return FakeBackfillGitHub.request(github, method, path, data)
+            github.request = request
+            github.issues = pages[0] + pages[1]
+            return github
+
+        originals = FakeBackfillGitHub.__init__
+        def init(github, issues, current=None):
+            originals(github, issues, current)
+            paged(github)
+        FakeBackfillGitHub.__init__ = init
+        try:
+            github, _, output = self.run_backfill([], "--limit", "1", answer=None)
+            self.assertIn(f"Next run: --after {same},12", output)
+            github, _, output = self.run_backfill([], "--limit", "1", "--after", f"{same},12")
+            self.assertEqual(github.labelled, [(9, "type: bug")])
+            self.assertIn(f"Next run: --after {same},9", output)
+        finally:
+            FakeBackfillGitHub.__init__ = originals
+
+    def test_dry_run_changes_nothing(self):
+        github, sent, _ = self.run_backfill([self.issue(5)], "--dry-run")
+        self.assertEqual(len(sent), 1)
+        self.assertEqual((github.labelled, github.removed), ([], []))
+        self.assertEqual([post for post in github.posts if post[0] != "GET"], [])
+
+
 class FakeReviewGitHub:
     def __init__(self, pull_request, reviews, files, load=None):
         self.pull_request, self.reviews, self.files, self.load = pull_request, reviews, files, load or {}
