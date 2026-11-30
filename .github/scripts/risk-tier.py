@@ -1180,36 +1180,55 @@ def run_issue(args):
     return 0
 
 
-def untyped_open_issues(github, rules):
-    """Open issues, newest first, that have no type: label and were not opened by a bot."""
-    for issue in github.paginate("issues?state=open&sort=created&direction=desc"):
-        if issue.get("pull_request") or bot_author(issue.get("user") or {}, rules):
-            continue
-        if any(label["name"].startswith("type: ") for label in issue.get("labels", [])):
-            continue
-        yield issue
+def has_type_label(issue):
+    return any(label["name"].startswith("type: ") for label in issue.get("labels", []))
+
+
+def untyped_open_issues(github, rules, below=None):
+    """Open issues, newest first, that have no type: label and were not opened by a bot; with ``below``, only issues
+    numbered lower, so a run can start where the previous one stopped. Pages are fetched as they are needed."""
+    url = "issues?state=open&sort=created&direction=desc&per_page=100"
+    while url:
+        page, link = github.request("GET", url)
+        for issue in page:
+            if below is not None and issue["number"] >= below:
+                continue
+            if issue.get("pull_request") or bot_author(issue.get("user") or {}, rules) or has_type_label(issue):
+                continue
+            yield issue
+        match = re.search(r'<([^>]+)>;\s*rel="next"', link)
+        url = match.group(1) if match else None
 
 
 def run_backfill(args):
-    """Sets the type: label of open issues that have none, newest first, at most --limit of them. Only the type is
-    asked: the safety check and the lead maintainers' assignment stay with newly opened issues."""
+    """Sets the type: label of open issues that have none, newest first, at most --limit of them, starting below
+    --below when given. Only the type is asked: the safety check and the lead maintainers' assignment stay with newly
+    opened issues. The summary names the --below that continues after the last issue this run looked at."""
     rules = load_rules(args.rules, args.repository_rules)
     github = GitHub(os.environ.get("GITHUB_TOKEN"), os.environ["GITHUB_REPOSITORY"],
                     os.environ.get("GITHUB_API_URL", "https://api.github.com"))
     api_key = os.environ.get("TYPESAFE_API_KEY")
     lines = [f"## Issue type backfill{' (dry run)' if args.dry_run else ''}", ""]
-    counts = {}
-    for done, issue in enumerate(untyped_open_issues(github, rules)):
+    counts, last = {}, None
+    for done, issue in enumerate(untyped_open_issues(github, rules, args.below)):
         if done >= args.limit:
             break
-        number = issue["number"]
+        number = last = issue["number"]
         result = classify_issue(issue, github.events(number), rules, api_key, False)
-        labels = {label["name"] for label in issue.get("labels", [])}
-        warnings = [] if args.dry_run else sync_labels(github, number, labels, result["wanted"], result["managed"])
+        warnings = []
+        if not args.dry_run and result["wanted"]:
+            # Someone may have labelled or closed the issue since the list was read: read it again before writing.
+            current, _ = github.request("GET", f"issues/{number}")
+            if (current or {}).get("state") != "open" or has_type_label(current or {}):
+                lines.append(f"- #{number}: skipped, closed or typed meanwhile")
+                continue
+            labels = {label["name"] for label in current.get("labels", [])}
+            warnings = sync_labels(github, number, labels, result["wanted"], result["managed"])
         counts[result["type"] or "none"] = counts.get(result["type"] or "none", 0) + 1
         lines.append(f"- #{number}: {result['type'] or 'no type: label set'}"
                      + "".join(f" ({warning})" for warning in warnings))
-    lines[1:1] = ["Types: " + (", ".join(f"{name} {count}" for name, count in sorted(counts.items())) or "none"), ""]
+    lines[1:1] = ["Types: " + (", ".join(f"{name} {count}" for name, count in sorted(counts.items())) or "none"),
+                  "", f"Next run: --below {last}" if last is not None else "No more untyped open issues.", ""]
     text = "\n".join(lines)
     print(text)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -1455,6 +1474,7 @@ def main(argv=None):
     issue.add_argument("--dry-run", action="store_true", help="compute and report, without changing the issue")
     backfill = sub.add_parser("backfill", help="label the type of open issues that have no type: label, newest first")
     backfill.add_argument("--limit", type=int, default=50, help="issues to classify in this run, default 50")
+    backfill.add_argument("--below", type=int, help="only issues numbered lower, to continue where a run stopped")
     backfill.add_argument("--dry-run", action="store_true", help="compute and report, without changing labels")
     args = parser.parse_args(argv)
     return {"event": run_event, "replay": run_replay, "review": run_review, "issue": run_issue,

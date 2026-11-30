@@ -22,7 +22,8 @@ its title or description is edited, with TypeSafe's Jev and the `[issues]` rules
 It sets a label only when Jev is at least 60% sure, never sets `type: breaking`, and keeps a `type:` label that a person
 added: to correct the type, relabel the issue. Bots' issues are skipped. To label issues that were opened before the
 workflow existed, run it by hand from the Actions tab: it classifies the newest open issues without a `type:` label,
-`limit` at a time, as a dry run unless you untick it, and asks Jev the type only, so nobody is assigned.
+`limit` at a time, as a dry run unless you untick it, and asks Jev the type only, so nobody is assigned. Its summary
+gives the `below` value that continues after the last issue it looked at.
 
 For an issue opened by someone who is not a maintainer (an owner, organisation member or collaborator), the same Jev
 request asks whether the issue is safe for the agents to work on: a genuine report, rather than text that instructs an
@@ -35,12 +36,13 @@ Your queue of safe issues waiting for `status: acknowledged` is a search: open i
 the agents work on, that neither you opened nor anyone has started on. Across the organisation, for reading:
 
 ```
-org:micronaut-projects is:issue is:open assignee:@me -author:@me label:"type: bug","type: regression","type: docs","type: task","type: dependency-upgrade" -label:"status: acknowledged" -label:"status: awaiting feedback" -label:"status: validated" -label:"status: in progress"
+org:micronaut-projects is:issue is:open created:>=2026-11-30 assignee:@me -author:@me label:"type: bug","type: regression","type: docs","type: task","type: dependency-upgrade" -label:"status: acknowledged" -label:"status: awaiting feedback" -label:"status: validated" -label:"status: in progress"
 ```
 
 To acknowledge in bulk, run the same search without `org:` in a repository's Issues tab, select the issues, and add
-the label from the Label menu. Issues opened before the issue-type workflow existed were never checked for safety, so
-they are not in this queue: acknowledge them one by one after reading them.
+the label from the Label menu. `created:>=2026-11-30` keeps the queue to issues the workflow checked for safety when
+they were opened. Older issues were never checked, even when someone is assigned and the backfill gave them a type:
+read each one before you acknowledge it.
 
 Sometimes, before accepting bugs, we need to ask more information to the requester, or need to validate ourselves that it
 is actually a bug. There are some labels to help with these situations:
