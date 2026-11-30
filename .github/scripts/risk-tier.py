@@ -1193,6 +1193,11 @@ def backfill_cursor(issue):
 
 def parse_backfill_cursor(text):
     created, _, number = (text or "").rpartition(",")
+    try:
+        # The same UTC form GitHub uses for created_at, so the cursor compares with the listed issues.
+        time.strptime(created, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        created = None
     if not created or not number.isdigit():
         raise ValueError(f"--after must look like 2024-05-01T10:00:00Z,123, not {text!r}")
     return created, int(number)
@@ -1201,18 +1206,23 @@ def parse_backfill_cursor(text):
 def untyped_open_issues(github, rules, after=None):
     """Open issues, newest first, that have no type: label and were not opened by a bot; with ``after`` (a cursor from
     backfill_cursor), only issues listed after it, so a run can start where the previous one stopped. Pages are
-    fetched as they are needed."""
-    url = "issues?state=open&sort=created&direction=desc&per_page=100"
-    while url:
-        page, link = github.request("GET", url)
-        for issue in page:
+    fetched as they are needed. GitHub does not say how it orders issues created in the same second, so each such
+    group is put in descending number order, the order the cursor assumes, even when it spans two pages."""
+    def listed():
+        url = "issues?state=open&sort=created&direction=desc&per_page=100"
+        while url:
+            page, link = github.request("GET", url)
+            yield from page
+            match = re.search(r'<([^>]+)>;\s*rel="next"', link)
+            url = match.group(1) if match else None
+
+    for _, group in itertools.groupby(listed(), key=lambda issue: issue["created_at"]):
+        for issue in sorted(group, key=lambda issue: issue["number"], reverse=True):
             if after is not None and backfill_cursor(issue) >= after:
                 continue
             if issue.get("pull_request") or bot_author(issue.get("user") or {}, rules) or has_type_label(issue):
                 continue
             yield issue
-        match = re.search(r'<([^>]+)>;\s*rel="next"', link)
-        url = match.group(1) if match else None
 
 
 def run_backfill(args):

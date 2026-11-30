@@ -1144,7 +1144,7 @@ class RunBackfillTest(unittest.TestCase):
 
     def test_a_full_batch_does_not_fetch_further_pages(self):
         github = FakeBackfillGitHub([])
-        pages = [[self.issue(5)], [self.issue(4, ["type: docs"])] * 3]
+        pages = [[self.issue(5), self.issue(3)], [self.issue(4, ["type: docs"])] * 3]
 
         def request(method, path, data=None):
             if method == "GET" and path.startswith(("issues?", "https://")):
@@ -1172,8 +1172,39 @@ class RunBackfillTest(unittest.TestCase):
         self.assertEqual(github.labelled, [(5, "type: bug")])
 
     def test_after_must_be_a_cursor(self):
-        with self.assertRaises(ValueError):
-            rt.parse_backfill_cursor("123")
+        for text in ("123", "typo,9", "2026-03-01,9", "2026-03-01T00:00:00Z,x"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                rt.parse_backfill_cursor(text)
+        self.assertEqual(rt.parse_backfill_cursor("2026-03-01T00:00:00Z,9"), ("2026-03-01T00:00:00Z", 9))
+
+    def test_issues_created_in_the_same_second_continue_in_number_order_across_pages(self):
+        # The API lists #9 before #12 although both were created in the same second, and the pair spans two pages.
+        same = "2026-03-01T00:00:00Z"
+        pages = [[self.issue(9, created=same)], [self.issue(12, created=same), self.issue(1)]]
+
+        def paged(github):
+            def request(method, path, data=None):
+                if method == "GET" and path.startswith(("issues?", "https://")):
+                    page = 0 if path.startswith("issues?") else 1
+                    return pages[page], ('<https://api.github.com/next>; rel="next"' if page == 0 else "")
+                return FakeBackfillGitHub.request(github, method, path, data)
+            github.request = request
+            github.issues = pages[0] + pages[1]
+            return github
+
+        originals = FakeBackfillGitHub.__init__
+        def init(github, issues, current=None):
+            originals(github, issues, current)
+            paged(github)
+        FakeBackfillGitHub.__init__ = init
+        try:
+            github, _, output = self.run_backfill([], "--limit", "1", answer=None)
+            self.assertIn(f"Next run: --after {same},12", output)
+            github, _, output = self.run_backfill([], "--limit", "1", "--after", f"{same},12")
+            self.assertEqual(github.labelled, [(9, "type: bug")])
+            self.assertIn(f"Next run: --after {same},9", output)
+        finally:
+            FakeBackfillGitHub.__init__ = originals
 
     def test_dry_run_changes_nothing(self):
         github, sent, _ = self.run_backfill([self.issue(5)], "--dry-run")
