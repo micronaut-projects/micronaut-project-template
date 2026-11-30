@@ -20,7 +20,9 @@ Issues with the above labels will show up in their own section in the changelog.
 The issue-type workflow (`.github/workflows/issue-type.yml`) sets the `type:` label of each new issue, and again when
 its title or description is edited, with TypeSafe's Jev and the `[issues]` rules of `.github/risk-tiers.global.toml`.
 It sets a label only when Jev is at least 60% sure, never sets `type: breaking`, and keeps a `type:` label that a person
-added: to correct the type, relabel the issue. Bots' issues are skipped.
+added: to correct the type, relabel the issue. Bots' issues are skipped. To label issues that were opened before the
+workflow existed, run it by hand from the Actions tab: it classifies the newest open issues without a `type:` label,
+`limit` at a time, as a dry run unless you untick it, and asks Jev the type only, so nobody is assigned.
 
 For an issue opened by someone who is not a maintainer (an owner, organisation member or collaborator), the same Jev
 request asks whether the issue is safe for the agents to work on: a genuine report, rather than text that instructs an

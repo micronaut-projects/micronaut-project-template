@@ -1064,6 +1064,60 @@ class RunIssueTest(unittest.TestCase):
         self.assertEqual(self.run_issue(self.opened("NONE", "edited", changes={"labels": {}}))[1], [])
 
 
+class FakeBackfillGitHub(FakeIssueGitHub):
+    def __init__(self, issues):
+        super().__init__()
+        self.issues = issues
+
+    def paginate(self, path):
+        self.paged = path
+        return self.issues
+
+
+class RunBackfillTest(unittest.TestCase):
+    def issue(self, number, labels=(), user="reporter", user_type="User", pull_request=False):
+        issue = {"number": number, "title": f"Issue {number}", "body": "Steps", "author_association": "NONE",
+                 "labels": [{"name": name} for name in labels], "user": {"login": user, "type": user_type}}
+        if pull_request:
+            issue["pull_request"] = {}
+        return issue
+
+    def run_backfill(self, issues, *extra):
+        github = FakeBackfillGitHub(issues)
+        sent = []
+
+        def request(model, state, questions, api_key, *args):
+            sent.append(questions)
+            return {"answers": {"type": {"choice": "bug", "probabilities": {"bug": 0.9}}}}
+
+        originals = rt.GitHub, rt.jev_request
+        rt.GitHub, rt.jev_request = (lambda *args: github), request
+        environment = dict(os.environ)
+        os.environ.update({"GITHUB_REPOSITORY": "micronaut-projects/x", "TYPESAFE_API_KEY": "key"})
+        os.environ.pop("GITHUB_STEP_SUMMARY", None)
+        try:
+            self.assertEqual(rt.main(["--rules", _GLOBAL, "--repository-rules", "", "backfill", *extra]), 0)
+        finally:
+            rt.GitHub, rt.jev_request = originals
+            os.environ.clear()
+            os.environ.update(environment)
+        return github, sent
+
+    def test_labels_untyped_issues_up_to_the_limit_and_asks_the_type_only(self):
+        issues = [self.issue(5), self.issue(4, ["type: docs"]), self.issue(3, user="renovate[bot]", user_type="Bot"),
+                  self.issue(2, pull_request=True), self.issue(1, ["status: acknowledged"]), self.issue(0)]
+        github, sent = self.run_backfill(issues, "--limit", "2")
+        self.assertIn("state=open", github.paged)
+        self.assertEqual(github.added, ["type: bug", "type: bug"])
+        self.assertEqual([list(questions) for questions in sent], [["type"], ["type"]])
+        self.assertEqual(github.posts, [], "nobody is assigned")
+
+    def test_dry_run_changes_nothing(self):
+        github, sent = self.run_backfill([self.issue(5)], "--dry-run")
+        self.assertEqual(len(sent), 1)
+        self.assertEqual((github.added, github.removed, github.posts), ([], [], []))
+
+
 class FakeReviewGitHub:
     def __init__(self, pull_request, reviews, files, load=None):
         self.pull_request, self.reviews, self.files, self.load = pull_request, reviews, files, load or {}

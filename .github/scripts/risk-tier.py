@@ -1180,6 +1180,44 @@ def run_issue(args):
     return 0
 
 
+def untyped_open_issues(github, rules):
+    """Open issues, newest first, that have no type: label and were not opened by a bot."""
+    for issue in github.paginate("issues?state=open&sort=created&direction=desc"):
+        if issue.get("pull_request") or bot_author(issue.get("user") or {}, rules):
+            continue
+        if any(label["name"].startswith("type: ") for label in issue.get("labels", [])):
+            continue
+        yield issue
+
+
+def run_backfill(args):
+    """Sets the type: label of open issues that have none, newest first, at most --limit of them. Only the type is
+    asked: the safety check and the lead maintainers' assignment stay with newly opened issues."""
+    rules = load_rules(args.rules, args.repository_rules)
+    github = GitHub(os.environ.get("GITHUB_TOKEN"), os.environ["GITHUB_REPOSITORY"],
+                    os.environ.get("GITHUB_API_URL", "https://api.github.com"))
+    api_key = os.environ.get("TYPESAFE_API_KEY")
+    lines = [f"## Issue type backfill{' (dry run)' if args.dry_run else ''}", ""]
+    counts = {}
+    for done, issue in enumerate(untyped_open_issues(github, rules)):
+        if done >= args.limit:
+            break
+        number = issue["number"]
+        result = classify_issue(issue, github.events(number), rules, api_key, False)
+        labels = {label["name"] for label in issue.get("labels", [])}
+        warnings = [] if args.dry_run else sync_labels(github, number, labels, result["wanted"], result["managed"])
+        counts[result["type"] or "none"] = counts.get(result["type"] or "none", 0) + 1
+        lines.append(f"- #{number}: {result['type'] or 'no type: label set'}"
+                     + "".join(f" ({warning})" for warning in warnings))
+    lines[1:1] = ["Types: " + (", ".join(f"{name} {count}" for name, count in sorted(counts.items())) or "none"), ""]
+    text = "\n".join(lines)
+    print(text)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
+            summary_file.write(text + "\n")
+    return 0
+
+
 CODEOWNERS_PATHS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
 # Review states that count, the last one of each reviewer wins. A dismissed review counts as none.
 REVIEW_STATES = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
@@ -1415,8 +1453,12 @@ def main(argv=None):
     issue = sub.add_parser("issue", help="label the issue of the current GitHub Actions event with its type, and assign "
                                          "the lead maintainers to a safe issue from someone outside the maintainers")
     issue.add_argument("--dry-run", action="store_true", help="compute and report, without changing the issue")
+    backfill = sub.add_parser("backfill", help="label the type of open issues that have no type: label, newest first")
+    backfill.add_argument("--limit", type=int, default=50, help="issues to classify in this run, default 50")
+    backfill.add_argument("--dry-run", action="store_true", help="compute and report, without changing labels")
     args = parser.parse_args(argv)
-    return {"event": run_event, "replay": run_replay, "review": run_review, "issue": run_issue}[args.command](args)
+    return {"event": run_event, "replay": run_replay, "review": run_review, "issue": run_issue,
+            "backfill": run_backfill}[args.command](args)
 
 
 if __name__ == "__main__":
