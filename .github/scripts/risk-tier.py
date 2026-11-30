@@ -798,8 +798,20 @@ class GitHub:
         self.repository = repository
         self.api_url = api_url.rstrip("/")
 
-    def request(self, method, path, data=None):
+    def api_location(self, path):
+        """The URL of a path in the repository, or of an absolute URL such as a Link header's next page. The URL must
+        stay on the API host and must not climb out of its path, so that the token is never sent anywhere else."""
         url = path if path.startswith("http") else f"{self.api_url}/repos/{self.repository}/{path}"
+        target = urllib.parse.urlsplit(url)
+        base = urllib.parse.urlsplit(self.api_url)
+        segments = urllib.parse.unquote(target.path).split("/")
+        if (target.scheme, target.netloc) != (base.scheme, base.netloc) or ".." in segments \
+                or not target.path.startswith(base.path.rstrip("/") + "/"):
+            raise ValueError(f"Refusing a GitHub API request outside {self.api_url}: {url}")
+        return url
+
+    def request(self, method, path, data=None):
+        url = self.api_location(path)
         request = urllib.request.Request(url, method=method, data=None if data is None else json.dumps(data).encode())
         request.add_header("Accept", "application/vnd.github+json")
         request.add_header("X-GitHub-Api-Version", "2022-11-28")

@@ -727,6 +727,26 @@ class TypeTest(unittest.TestCase):
         self.assertIn("Type: `type: docs`, Jev answered docs (90%).", rt.summary(result, []))
 
 
+class ApiLocationTest(unittest.TestCase):
+    def test_paths_and_next_pages_stay_on_the_api_host(self):
+        github = rt.GitHub(None, "micronaut-projects/micronaut-core")
+        self.assertEqual(github.api_location("pulls/1/files"),
+                         "https://api.github.com/repos/micronaut-projects/micronaut-core/pulls/1/files")
+        next_page = "https://api.github.com/repositories/1/pulls/1/files?per_page=100&page=2"
+        self.assertEqual(github.api_location(next_page), next_page)
+        enterprise = rt.GitHub(None, "o/r", "https://ghe.example.com/api/v3")
+        self.assertEqual(enterprise.api_location("labels/x"), "https://ghe.example.com/api/v3/repos/o/r/labels/x")
+
+    def test_other_hosts_and_climbing_paths_are_refused(self):
+        github = rt.GitHub("token", "micronaut-projects/micronaut-core")
+        for path in ("https://example.com/repos/o/r/pulls", "http://api.github.com/repos/o/r/pulls",
+                     "https://api.github.com.example.com/x", "../../../user", "labels/%2E%2E/%2E%2E/user"):
+            with self.subTest(path=path):
+                self.assertRaises(ValueError, github.api_location, path)
+        enterprise = rt.GitHub(None, "o/r", "https://ghe.example.com/api/v3")
+        self.assertRaises(ValueError, enterprise.api_location, "https://ghe.example.com/admin")
+
+
 class FakeGitHub:
     def __init__(self, existing):
         self.existing = existing
