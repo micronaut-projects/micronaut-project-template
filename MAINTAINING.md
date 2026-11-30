@@ -31,6 +31,17 @@ maintainers, listed as `[issues] lead_maintainers` in the repository's `.github/
 `*` in CODEOWNERS. Agents start work on such an issue only once a maintainer adds `status: acknowledged`. Nobody is
 assigned to an unsafe issue, and people triage it as before. Maintainers' issues need no acknowledgement.
 
+Your queue of safe issues waiting for `status: acknowledged` is a search: open issues assigned to you, with a `type:`
+the agents work on, that neither you opened nor anyone has started on. Across the organisation, for reading:
+
+```
+org:micronaut-projects is:issue is:open assignee:@me -author:@me label:"type: bug","type: regression","type: docs","type: task","type: dependency-upgrade" -label:"status: acknowledged" -label:"status: awaiting feedback" -label:"status: validated" -label:"status: in progress"
+```
+
+To acknowledge in bulk, run the same search without `org:` in a repository's Issues tab, select the issues, and add
+the label from the Label menu. Issues opened before the issue-type workflow existed were never checked for safety, so
+they are not in this queue: acknowledge them one by one after reading them.
+
 Sometimes, before accepting bugs, we need to ask more information to the requester, or need to validate ourselves that it
 is actually a bug. There are some labels to help with these situations:
 
