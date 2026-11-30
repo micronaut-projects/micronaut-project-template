@@ -1172,7 +1172,8 @@ class RunBackfillTest(unittest.TestCase):
         self.assertEqual(github.labelled, [(5, "type: bug")])
 
     def test_after_must_be_a_cursor(self):
-        for text in ("123", "typo,9", "2026-03-01,9", "2026-03-01T00:00:00Z,x"):
+        for text in ("123", "typo,9", "2026-03-01,9", "2026-03-01T00:00:00Z,x", "2026-3-01T00:00:00Z,9",
+                     "2026-02-30T00:00:00Z,9"):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 rt.parse_backfill_cursor(text)
         self.assertEqual(rt.parse_backfill_cursor("2026-03-01T00:00:00Z,9"), ("2026-03-01T00:00:00Z", 9))

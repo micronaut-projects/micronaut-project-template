@@ -1195,6 +1195,9 @@ def parse_backfill_cursor(text):
     created, _, number = (text or "").rpartition(",")
     try:
         # The same UTC form GitHub uses for created_at, so the cursor compares with the listed issues.
+        # strptime alone accepts a month or day without its leading zero, which would not sort with the rest.
+        if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", created):
+            raise ValueError(created)
         time.strptime(created, "%Y-%m-%dT%H:%M:%SZ")
     except ValueError:
         created = None
