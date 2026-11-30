@@ -70,6 +70,7 @@ Only the Python standard library (3.11 or later, for tomllib) is used.
 import argparse
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -1184,14 +1185,28 @@ def has_type_label(issue):
     return any(label["name"].startswith("type: ") for label in issue.get("labels", []))
 
 
-def untyped_open_issues(github, rules, below=None):
-    """Open issues, newest first, that have no type: label and were not opened by a bot; with ``below``, only issues
-    numbered lower, so a run can start where the previous one stopped. Pages are fetched as they are needed."""
+def backfill_cursor(issue):
+    """Where an issue sits in the newest-first listing: its creation time, then its number for issues created in the
+    same second. An issue transferred in keeps its creation time, so its number says nothing about its place."""
+    return issue["created_at"], issue["number"]
+
+
+def parse_backfill_cursor(text):
+    created, _, number = (text or "").rpartition(",")
+    if not created or not number.isdigit():
+        raise ValueError(f"--after must look like 2024-05-01T10:00:00Z,123, not {text!r}")
+    return created, int(number)
+
+
+def untyped_open_issues(github, rules, after=None):
+    """Open issues, newest first, that have no type: label and were not opened by a bot; with ``after`` (a cursor from
+    backfill_cursor), only issues listed after it, so a run can start where the previous one stopped. Pages are
+    fetched as they are needed."""
     url = "issues?state=open&sort=created&direction=desc&per_page=100"
     while url:
         page, link = github.request("GET", url)
         for issue in page:
-            if below is not None and issue["number"] >= below:
+            if after is not None and backfill_cursor(issue) >= after:
                 continue
             if issue.get("pull_request") or bot_author(issue.get("user") or {}, rules) or has_type_label(issue):
                 continue
@@ -1201,19 +1216,19 @@ def untyped_open_issues(github, rules, below=None):
 
 
 def run_backfill(args):
-    """Sets the type: label of open issues that have none, newest first, at most --limit of them, starting below
-    --below when given. Only the type is asked: the safety check and the lead maintainers' assignment stay with newly
-    opened issues. The summary names the --below that continues after the last issue this run looked at."""
+    """Sets the type: label of open issues that have none, newest first, at most --limit of them, starting after
+    --after when given. Only the type is asked: the safety check and the lead maintainers' assignment stay with newly
+    opened issues. The summary names the --after that continues past the last issue this run looked at."""
     rules = load_rules(args.rules, args.repository_rules)
     github = GitHub(os.environ.get("GITHUB_TOKEN"), os.environ["GITHUB_REPOSITORY"],
                     os.environ.get("GITHUB_API_URL", "https://api.github.com"))
     api_key = os.environ.get("TYPESAFE_API_KEY")
     lines = [f"## Issue type backfill{' (dry run)' if args.dry_run else ''}", ""]
     counts, last = {}, None
-    for done, issue in enumerate(untyped_open_issues(github, rules, args.below)):
-        if done >= args.limit:
-            break
-        number = last = issue["number"]
+    after = parse_backfill_cursor(args.after) if args.after else None
+    for issue in itertools.islice(untyped_open_issues(github, rules, after), args.limit):
+        number = issue["number"]
+        last = backfill_cursor(issue)
         result = classify_issue(issue, github.events(number), rules, api_key, False)
         warnings = []
         if not args.dry_run and result["wanted"]:
@@ -1228,7 +1243,7 @@ def run_backfill(args):
         lines.append(f"- #{number}: {result['type'] or 'no type: label set'}"
                      + "".join(f" ({warning})" for warning in warnings))
     lines[1:1] = ["Types: " + (", ".join(f"{name} {count}" for name, count in sorted(counts.items())) or "none"),
-                  "", f"Next run: --below {last}" if last is not None else "No more untyped open issues.", ""]
+                  "", f"Next run: --after {last[0]},{last[1]}" if last is not None else "No more untyped open issues.", ""]
     text = "\n".join(lines)
     print(text)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -1474,7 +1489,8 @@ def main(argv=None):
     issue.add_argument("--dry-run", action="store_true", help="compute and report, without changing the issue")
     backfill = sub.add_parser("backfill", help="label the type of open issues that have no type: label, newest first")
     backfill.add_argument("--limit", type=int, default=50, help="issues to classify in this run, default 50")
-    backfill.add_argument("--below", type=int, help="only issues numbered lower, to continue where a run stopped")
+    backfill.add_argument("--after", help="continue past this issue in the newest-first listing, as the previous run's "
+                                           "summary gives it: <created_at>,<number>")
     backfill.add_argument("--dry-run", action="store_true", help="compute and report, without changing labels")
     args = parser.parse_args(argv)
     return {"event": run_event, "replay": run_replay, "review": run_review, "issue": run_issue,

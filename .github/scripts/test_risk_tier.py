@@ -1083,9 +1083,11 @@ class FakeBackfillGitHub(FakeIssueGitHub):
 
 
 class RunBackfillTest(unittest.TestCase):
-    def issue(self, number, labels=(), user="reporter", user_type="User", pull_request=False, state="open"):
+    def issue(self, number, labels=(), user="reporter", user_type="User", pull_request=False, state="open",
+              created=None):
         issue = {"number": number, "title": f"Issue {number}", "body": "Steps", "author_association": "NONE",
-                 "state": state, "labels": [{"name": name} for name in labels], "user": {"login": user, "type": user_type}}
+                 "state": state, "labels": [{"name": name} for name in labels], "user": {"login": user, "type": user_type},
+                 "created_at": created or f"2026-01-{number + 1:02d}T00:00:00Z"}
         if pull_request:
             issue["pull_request"] = {"url": f"https://api.github.com/repos/micronaut-projects/x/pulls/{number}"}
         return issue
@@ -1130,14 +1132,48 @@ class RunBackfillTest(unittest.TestCase):
         self.assertEqual(github.labelled, [])
         self.assertIn("#5: skipped, closed or typed meanwhile", output)
 
-    def test_below_continues_past_an_issue_that_stays_untyped(self):
-        issues = [self.issue(9), self.issue(7)]
+    def test_after_continues_in_listing_order_past_an_issue_that_stays_untyped(self):
+        # #12 was transferred in: a higher number than #9, but created earlier, so it is listed after it.
+        issues = [self.issue(9, created="2026-03-01T00:00:00Z"), self.issue(12, created="2026-02-01T00:00:00Z")]
         github, _, output = self.run_backfill(issues, "--limit", "1", answer=None)
         self.assertEqual(github.labelled, [])
-        self.assertIn("Next run: --below 9", output)
-        github, _, output = self.run_backfill(issues, "--limit", "1", "--below", "9")
-        self.assertEqual(github.labelled, [(7, "type: bug")])
-        self.assertIn("Next run: --below 7", output)
+        self.assertIn("Next run: --after 2026-03-01T00:00:00Z,9", output)
+        github, _, output = self.run_backfill(issues, "--limit", "1", "--after", "2026-03-01T00:00:00Z,9")
+        self.assertEqual(github.labelled, [(12, "type: bug")])
+        self.assertIn("Next run: --after 2026-02-01T00:00:00Z,12", output)
+
+    def test_a_full_batch_does_not_fetch_further_pages(self):
+        github = FakeBackfillGitHub([])
+        pages = [[self.issue(5)], [self.issue(4, ["type: docs"])] * 3]
+
+        def request(method, path, data=None):
+            if method == "GET" and path.startswith(("issues?", "https://")):
+                github.pages += 1
+                return pages[github.pages - 1], ('<https://api.github.com/next>; rel="next"' if github.pages == 1 else "")
+            return FakeBackfillGitHub.request(github, method, path, data)
+
+        github.request = request
+        github.issues = pages[0]
+        originals = rt.GitHub, rt.jev_request
+        rt.GitHub = lambda *args: github
+        rt.jev_request = lambda *args: {"answers": {"type": {"choice": "bug", "probabilities": {"bug": 0.9}}}}
+        environment = dict(os.environ)
+        os.environ.update({"GITHUB_REPOSITORY": "micronaut-projects/x", "TYPESAFE_API_KEY": "key"})
+        os.environ.pop("GITHUB_STEP_SUMMARY", None)
+        import contextlib, io
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rt.main(["--rules", _GLOBAL, "--repository-rules", "", "backfill", "--limit", "1"])
+        finally:
+            rt.GitHub, rt.jev_request = originals
+            os.environ.clear()
+            os.environ.update(environment)
+        self.assertEqual(github.pages, 1)
+        self.assertEqual(github.labelled, [(5, "type: bug")])
+
+    def test_after_must_be_a_cursor(self):
+        with self.assertRaises(ValueError):
+            rt.parse_backfill_cursor("123")
 
     def test_dry_run_changes_nothing(self):
         github, sent, _ = self.run_backfill([self.issue(5)], "--dry-run")

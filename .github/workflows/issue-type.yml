@@ -27,8 +27,8 @@ on:
         description: "Open issues without a type: label to classify in this run"
         required: true
         default: "50"
-      below:
-        description: "Only issues numbered lower than this, to continue where the last run stopped (its summary says)"
+      after:
+        description: "Continue where the last run stopped: the --after value its summary gives (<created_at>,<number>)"
         required: false
         default: ""
       dry_run:
@@ -85,6 +85,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           LIMIT: ${{ inputs.limit }}
-          BELOW: ${{ inputs.below && format('--below={0}', inputs.below) || '' }}
+          AFTER: ${{ inputs.after && format('--after={0}', inputs.after) || '' }}
           DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
-        run: python3 .github/scripts/risk-tier.py --rules .risk-tier-template/.github/risk-tiers.global.toml backfill --limit "$LIMIT" $BELOW $DRY_RUN
+        run: python3 .github/scripts/risk-tier.py --rules .risk-tier-template/.github/risk-tiers.global.toml backfill --limit "$LIMIT" $AFTER $DRY_RUN

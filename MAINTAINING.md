@@ -23,7 +23,7 @@ It sets a label only when Jev is at least 60% sure, never sets `type: breaking`,
 added: to correct the type, relabel the issue. Bots' issues are skipped. To label issues that were opened before the
 workflow existed, run it by hand from the Actions tab: it classifies the newest open issues without a `type:` label,
 `limit` at a time, as a dry run unless you untick it, and asks Jev the type only, so nobody is assigned. Its summary
-gives the `below` value that continues after the last issue it looked at.
+gives the `after` value that continues past the last issue it looked at.
 
 For an issue opened by someone who is not a maintainer (an owner, organisation member or collaborator), the same Jev
 request asks whether the issue is safe for the agents to work on: a genuine report, rather than text that instructs an
@@ -40,9 +40,9 @@ org:micronaut-projects is:issue is:open created:>=2026-11-30 assignee:@me -autho
 ```
 
 To acknowledge in bulk, run the same search without `org:` in a repository's Issues tab, select the issues, and add
-the label from the Label menu. `created:>=2026-11-30` keeps the queue to issues the workflow checked for safety when
-they were opened. Older issues were never checked, even when someone is assigned and the backfill gave them a type:
-read each one before you acknowledge it.
+the label from the Label menu. The workflow assigns lead maintainers only after a successful safety check, and
+`created:>=2026-11-30` leaves out issues opened before it existed, which were never checked. Still read each issue
+before you tick it: one that someone assigned by hand, for example after the workflow failed, matches the search too.
 
 Sometimes, before accepting bugs, we need to ask more information to the requester, or need to validate ourselves that it
 is actually a bug. There are some labels to help with these situations:
