@@ -124,6 +124,9 @@ enforce = false
 # after a clean merge of the base branch.
 ai_reviewers = ["cliponaut[bot]"]
 require_ai_pass = true
+# Pull requests by these accounts need no review, from people or the AI reviewer: micronaut-build opens the files sync
+# pull requests, whose changes were reviewed in the template. A maintainer's change request still blocks them.
+skip_authors = ["micronaut-build"]
 
 [automerge]
 # T0 pull requests in these repositories merge themselves, without a person's review, once an AI reviewer of [review]
