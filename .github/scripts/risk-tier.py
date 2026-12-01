@@ -59,6 +59,10 @@ one of their owners. With ``--request`` it asks the maintainer with the fewest o
 T2 pull request that nobody has been asked to review yet. Both apply only where ``[review] enforce`` is true;
 elsewhere the check reports what it would need and passes.
 
+The ``automerge`` command, run on a schedule by t0-automerge.yml in the template, merges the open T0 pull requests of
+the ``[automerge] repositories`` once an AI reviewer approved their head commit and every check passed (see
+t0_merge_verdict).
+
 The ``issue`` command, run by the issue-type workflow on new and edited issues, sets the issue's ``type:`` label from
 Jev's choice over ``[issues.criteria]``, with the same rules for labels that people added as for pull requests. For an
 issue opened by someone who is not a maintainer it also asks, in the same request, whether the issue is safe for the
@@ -114,6 +118,11 @@ SUPPLY_CHAIN_PATHS = [".github/workflows/**", ".github/actions/**", ".github/scr
                       "buildSrc/**", "gradle/wrapper/**", "gradlew", "gradlew.bat", "settings.gradle",
                       "settings.gradle.kts"]
 PROTECTED_PATHS = CLASSIFIER_PATHS + SUPPLY_CHAIN_PATHS
+MERGE_METHODS = ("merge", "squash", "rebase")
+# Check run conclusions that let a T0 pull request merge itself.
+PASSING_CONCLUSIONS = {"success", "neutral", "skipped"}
+# The checks a T0 pull request must have passed on its head commit, whatever the branch rules require.
+AUTOMERGE_CHECKS = ("risk-tier", "review-policy")
 # Repository permissions that may relabel a pull request to a lower tier. Anyone who can label may raise it.
 LOWERING_PERMISSIONS = {"admin", "maintain", "write"}
 
@@ -223,6 +232,7 @@ def validate_rules(rules):
     if renovate_type is not None and (not isinstance(renovate_type, str) or renovate_type in UNSET_TYPES):
         errors.append("[bots.renovate] type must be a type name other than breaking")
     errors += validate_issue_rules(rules.get("issues"))
+    errors += validate_automerge_rules(rules.get("automerge"))
     if errors:
         raise ValueError("Invalid risk tier rules: " + "; ".join(errors))
     return rules
@@ -247,6 +257,22 @@ def validate_issue_rules(issues):
     leads = issues.get("lead_maintainers", [])
     if not isinstance(leads, list) or not all(isinstance(login, str) for login in leads):
         errors.append("[issues] lead_maintainers must be a list of logins")
+    return errors
+
+
+def validate_automerge_rules(automerge):
+    """The [automerge] table is optional; when present, it must be complete."""
+    if automerge is None:
+        return []
+    if not isinstance(automerge, dict):
+        return ["[automerge] must be a table"]
+    errors = []
+    for key in ("repositories", "ai_reviewers"):
+        value = automerge.get(key)
+        if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+            errors.append(f"[automerge] {key} must be a list of names")
+    if automerge.get("merge_method") not in MERGE_METHODS:
+        errors.append(f"[automerge] merge_method must be one of {', '.join(MERGE_METHODS)}")
     return errors
 
 
@@ -1460,6 +1486,185 @@ def run_review(args):
     return 0
 
 
+def ai_approval(reviews, ai_reviewers, head):
+    """Whether an AI reviewer approved the head commit, and no AI reviewer's last verdict asks for changes. Comments
+    do not count, and an approval of an earlier commit does not cover later pushes."""
+    last = {}
+    for review in reviews:
+        login = ((review.get("user") or {}).get("login") or "").lower()
+        if login in ai_reviewers and review.get("state") in REVIEW_STATES:
+            last[login] = review
+    if any(review["state"] == "CHANGES_REQUESTED" for review in last.values()):
+        return False, "an AI reviewer asked for changes"
+    if any(review["state"] == "APPROVED" and review.get("commit_id") == head for review in last.values()):
+        return True, "approved by the AI reviewer"
+    if any(review["state"] == "APPROVED" for review in last.values()):
+        return False, "the AI reviewer approved an earlier commit"
+    return False, "no AI reviewer has approved it"
+
+
+def checks_verdict(check_runs, statuses, required):
+    """Whether every check on the head commit passed and every required one ran. Check runs count by app and name, the
+    newest run of each, so that a rerun replaces a failed run but a run of another app never hides it; commit statuses
+    count by context. Returns (state, reason) with state passed, waiting or failed."""
+    runs = {}
+    for run in sorted(check_runs, key=lambda run: run.get("id", 0)):
+        runs[((run.get("app") or {}).get("id"), run.get("name"))] = run
+    results = [(name, "pending" if run.get("status") != "completed" else
+                "passed" if run.get("conclusion") in PASSING_CONCLUSIONS else "failed")
+               for (_, name), run in runs.items()]
+    for status in statuses:
+        state = status.get("state")
+        results.append((status.get("context"), "passed" if state == "success" else
+                        "pending" if state == "pending" else "failed"))
+    failed = sorted({name for name, result in results if result == "failed"})
+    if failed:
+        return "failed", f"{', '.join(failed)} failed"
+    pending = sorted({name for name, result in results if result == "pending"})
+    if pending:
+        return "waiting", f"{', '.join(pending)} still running"
+    missing = sorted(set(required) - {name for name, _ in results})
+    if missing:
+        return "waiting", f"{', '.join(missing)} not reported yet"
+    return "passed", "every check passed"
+
+
+def t0_merge_verdict(pull_request, paths, reviews, check_runs, statuses, required, rules, may_approve, events):
+    """Whether a T0 pull request may merge without a person's review. Returns (state, reason): merge, waiting
+    (look again on the next run) or skip (a person has to act, or the pull request is not one for this workflow).
+
+    It needs exactly the T0 label, added last by the risk-tier workflow or by a maintainer other than the author (a
+    writer may relabel their own pull request, but not to skip review), an author with write access who is not a bot (bots merge their own updates), no
+    file on the fixed T2 paths, no change request from a maintainer, an AI reviewer's approval of the head commit, the
+    risk-tier and review-policy checks and every other check passed, and the checks the branch rules require."""
+    config = rules["automerge"]
+    labels = {label["name"] for label in pull_request.get("labels", [])}
+    tiers = [tier for tier, name in TIER_LABELS.items() if name in labels]
+    if tiers != ["T0"]:
+        return "skip", "not labelled T0 alone"
+    if pull_request.get("draft"):
+        return "skip", "draft"
+    user = pull_request.get("user") or {}
+    author = (user.get("login") or "").lower()
+    labelled_by = (relabel_actor(events, labels, TIER_LABELS["T0"]) or "").lower()
+    if labelled_by != WORKFLOW_ACTOR and (not labelled_by or labelled_by == author or not may_approve(labelled_by)):
+        return "skip", f"labelled T0 by {labelled_by or 'nobody known'}, not by the risk-tier check or another maintainer"
+    if bot_author(user, rules):
+        return "skip", "opened by a bot, which merges its own updates"
+    if not may_approve(author):
+        return "skip", "the author has no write access, so a maintainer merges it"
+    protected = [path for path in paths if matches_any(path, PROTECTED_PATHS)]
+    if protected:
+        return "skip", f"changes `{protected[0]}`, which is always T2"
+    blockers = sorted(login for login, state in latest_reviews(reviews, author).items()
+                      if state == "CHANGES_REQUESTED" and may_approve(login))
+    if blockers:
+        return "skip", f"changes requested by {', '.join(blockers)}"
+    approved, reason = ai_approval(reviews, [login.lower() for login in config["ai_reviewers"]],
+                                   pull_request["head"]["sha"])
+    if not approved:
+        return "waiting", reason
+    state, checks = checks_verdict(check_runs, statuses, set(required) | set(AUTOMERGE_CHECKS))
+    if state != "passed":
+        return ("waiting" if state == "waiting" else "skip"), checks
+    return "merge", f"T0, {reason}, {checks}"
+
+
+def check_runs(github, sha):
+    """Every check run on a commit, page by page: the endpoint wraps its list, so paginate does not apply."""
+    runs, page = [], 1
+    while True:
+        answer, _ = github.request("GET", f"commits/{sha}/check-runs?per_page=100&page={page}")
+        batch = (answer or {}).get("check_runs", [])
+        runs.extend(batch)
+        if not batch or len(runs) >= (answer or {}).get("total_count", 0):
+            return runs
+        page += 1
+
+
+def required_checks(github, branch):
+    """The checks a branch requires, from its rulesets and from classic branch protection."""
+    quoted = urllib.parse.quote(branch, safe="")
+    required = [check["context"] for rule in github.paginate(f"rules/branches/{quoted}")
+                if rule.get("type") == "required_status_checks"
+                for check in rule.get("parameters", {}).get("required_status_checks", [])]
+    try:
+        classic, _ = github.request("GET", f"branches/{quoted}/protection/required_status_checks")
+        required += (classic or {}).get("contexts", [])
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+    return required
+
+
+def run_automerge(args):
+    """Merges the T0 pull requests of the [automerge] repositories that t0_merge_verdict lets through. Only the
+    global rules count, so a repository cannot add itself."""
+    rules = load_rules(args.rules, None)
+    config = rules.get("automerge")
+    if not config:
+        print("No [automerge] table in the rules: nothing to merge.")
+        return 0
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+    maintainers = set(review_rules(rules)["maintainers"])
+    rows, failed = [], 0
+    for name in config["repositories"]:
+        github = GitHub(token, f"{args.owner}/{name}", api_url)
+        try:
+            pulls = github.paginate("pulls?state=open")
+        except urllib.error.URLError as error:
+            rows.append((name, f"could not list pull requests: {error}"))
+            failed = 1
+            continue
+        permissions = {}
+
+        def may_approve(login):
+            if login not in permissions:
+                permissions[login] = login in maintainers or github.permission(login) in APPROVING_PERMISSIONS
+            return permissions[login]
+
+        for pull_request in pulls:
+            if TIER_LABELS["T0"] not in {label["name"] for label in pull_request.get("labels", [])}:
+                continue
+            where = f"{name}#{pull_request.get('number')}"
+            try:
+                number, sha, base = pull_request["number"], pull_request["head"]["sha"], pull_request["base"]["ref"]
+                paths = changed_paths(github.changed_files(number))
+                reviews = github.paginate(f"pulls/{number}/reviews")
+                events = github.events(number)
+                runs = check_runs(github, sha)
+                status, _ = github.request("GET", f"commits/{sha}/status")
+                required = required_checks(github, base)
+                state, reason = t0_merge_verdict(pull_request, paths, reviews, runs, (status or {}).get("statuses", []),
+                                                 required, rules, may_approve, events)
+                if state == "merge" and args.dry_run:
+                    reason = f"would merge: {reason}"
+                elif state == "merge":
+                    github.request("PUT", f"pulls/{number}/merge", {"sha": sha, "merge_method": config["merge_method"]})
+                    reason = f"merged: {reason}"
+                else:
+                    reason = f"{'waiting' if state == 'waiting' else 'left open'}: {reason}"
+            except urllib.error.HTTPError as error:
+                reason = f"left open: GitHub answered {error.code} ({error.reason})"
+                if error.code not in (405, 409, 422):
+                    failed = 1
+            except Exception as error:  # one odd pull request must not stop the others
+                reason = f"could not read: {error}"
+                failed = 1
+            rows.append((where, reason))
+    cell = lambda text: str(text).replace("|", "\\|").replace("\n", " ")
+    lines = ["| Pull request | Result |", "|---|---|"] + [f"| {cell(where)} | {cell(reason)} |" for where, reason in rows]
+    if not rows:
+        lines.append("| none | no open T0 pull requests |")
+    text = "\n".join(lines)
+    print(text)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
+            summary_file.write(text + "\n")
+    return failed
+
+
 def run_replay(args):
     """Classifies the pull requests merged since a date, without labelling them."""
     github = GitHub(args.token or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"), args.repository)
@@ -1514,9 +1719,13 @@ def main(argv=None):
     backfill.add_argument("--after", help="continue past this issue in the newest-first listing, as the previous run's "
                                            "summary gives it: <created_at>,<number>")
     backfill.add_argument("--dry-run", action="store_true", help="compute and report, without changing labels")
+    automerge = sub.add_parser("automerge", help="merge the T0 pull requests of the [automerge] repositories that an AI "
+                                                 "reviewer approved and whose checks passed")
+    automerge.add_argument("--owner", default="micronaut-projects", help="organisation, default micronaut-projects")
+    automerge.add_argument("--dry-run", action="store_true", help="report what would merge, without merging")
     args = parser.parse_args(argv)
     return {"event": run_event, "replay": run_replay, "review": run_review, "issue": run_issue,
-            "backfill": run_backfill}[args.command](args)
+            "backfill": run_backfill, "automerge": run_automerge}[args.command](args)
 
 
 if __name__ == "__main__":

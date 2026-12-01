@@ -11,6 +11,7 @@ on:
     paths:
       - ".github/workflows/risk-tier-tests.yml"
       - ".github/workflows/issue-type.yml"
+      - ".github/workflows/t0-automerge.yml"
       - ".github/scripts/risk-tier.py"
       - ".github/risk-tiers.global.toml"
       - ".github/scripts/test_risk_tier.py"

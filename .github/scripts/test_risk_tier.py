@@ -1320,5 +1320,223 @@ class RunReviewTest(unittest.TestCase):
         self.assertEqual(github.posts, [])
 
 
+HEAD = "abc123"
+
+
+def t0_pull(labels=("risk-tier: T0",), author="committer", draft=False, user_type="User"):
+    return {"number": 7, "draft": draft, "user": {"login": author, "type": user_type},
+            "labels": [{"name": name} for name in labels], "head": {"sha": HEAD}, "base": {"ref": "5.0.x"}}
+
+
+def ai_review(state="APPROVED", commit=HEAD, login="cliponaut[bot]"):
+    return {"user": {"login": login, "type": "Bot"}, "state": state, "commit_id": commit}
+
+
+def t0_labelled(actor="github-actions[bot]"):
+    return [{"event": "labeled", "label": {"name": "risk-tier: T0"}, "actor": {"login": actor}}]
+
+
+def passed(*names):
+    return [{"id": index, "name": name, "status": "completed", "conclusion": "success"}
+            for index, name in enumerate(names)]
+
+
+GREEN = passed("risk-tier", "review-policy", "build (25)")
+
+
+class AutomergeTest(unittest.TestCase):
+    def verdict(self, pull_request=None, paths=("docs/a.adoc",), reviews=None, runs=None, statuses=(), required=(),
+                writers=("committer", "sdelamo"), events=None):
+        return rt.t0_merge_verdict(pull_request or t0_pull(), list(paths),
+                                   [ai_review()] if reviews is None else reviews, GREEN if runs is None else runs,
+                                   list(statuses), list(required), EMPTY, lambda login: login in writers,
+                                   t0_labelled() if events is None else events)
+
+    def test_t0_label_must_come_from_the_check_or_another_maintainer(self):
+        self.assertEqual(self.verdict(events=t0_labelled("committer"))[0], "skip")
+        self.assertEqual(self.verdict(events=t0_labelled("outsider"))[0], "skip")
+        self.assertEqual(self.verdict(events=[])[0], "skip")
+        self.assertEqual(self.verdict(events=t0_labelled("sdelamo"))[0], "merge")
+        self.assertEqual(self.verdict(events=t0_labelled("sdelamo") + t0_labelled("committer"))[0], "skip")
+
+    def test_runs_of_other_apps_do_not_hide_a_failure(self):
+        runs = GREEN + [{"id": 1, "name": "build", "status": "completed", "conclusion": "failure", "app": {"id": 1}},
+                        {"id": 2, "name": "build", "status": "completed", "conclusion": "success", "app": {"id": 2}}]
+        self.assertEqual(self.verdict(runs=runs)[0], "skip")
+        runs = GREEN + [{"id": 9, "name": "license/cla", "status": "completed", "conclusion": "failure"}]
+        self.assertEqual(self.verdict(runs=runs, statuses=[{"context": "license/cla", "state": "success"}])[0], "skip")
+
+    def test_rules_have_pilot_repositories(self):
+        self.assertIn("micronaut-core", EMPTY["automerge"]["repositories"])
+        self.assertEqual(EMPTY["automerge"]["merge_method"], "squash")
+
+    def test_invalid_automerge_rules_fail(self):
+        with self.assertRaises(ValueError):
+            rt.validate_rules(rt.merge_rules(EMPTY, {"automerge": {"merge_method": "fast-forward"}}))
+        with self.assertRaises(ValueError):
+            rt.validate_rules(rt.merge_rules(EMPTY, {"automerge": {"repositories": "micronaut-core"}}))
+
+    def test_merges_approved_green_t0(self):
+        state, reason = self.verdict()
+        self.assertEqual(state, "merge", reason)
+
+    def test_other_tiers_and_mixed_labels_are_skipped(self):
+        self.assertEqual(self.verdict(t0_pull(labels=("risk-tier: T1",)))[0], "skip")
+        self.assertEqual(self.verdict(t0_pull(labels=("risk-tier: T0", "risk-tier: T2")))[0], "skip")
+        self.assertEqual(self.verdict(t0_pull(labels=()))[0], "skip")
+
+    def test_drafts_bots_and_outside_authors_are_skipped(self):
+        self.assertEqual(self.verdict(t0_pull(draft=True))[0], "skip")
+        self.assertEqual(self.verdict(t0_pull(author="renovate[bot]", user_type="Bot"))[0], "skip")
+        self.assertEqual(self.verdict(t0_pull(author="micronaut-build"), writers=("micronaut-build",))[0], "skip")
+        self.assertEqual(self.verdict(t0_pull(author="outsider"))[0], "skip")
+
+    def test_protected_paths_never_merge(self):
+        for path in (".github/workflows/gradle.yml", "gradle/wrapper/gradle-wrapper.properties", "settings.gradle.kts",
+                     ".github/risk-tiers.toml"):
+            self.assertEqual(self.verdict(paths=("docs/a.adoc", path))[0], "skip", path)
+
+    def test_needs_ai_approval_of_head_commit(self):
+        self.assertEqual(self.verdict(reviews=[]), ("waiting", "no AI reviewer has approved it"))
+        self.assertEqual(self.verdict(reviews=[ai_review(state="COMMENTED")])[0], "waiting")
+        self.assertEqual(self.verdict(reviews=[ai_review(commit="old")]),
+                         ("waiting", "the AI reviewer approved an earlier commit"))
+        self.assertEqual(self.verdict(reviews=[ai_review(), ai_review(state="CHANGES_REQUESTED")])[0], "waiting")
+        self.assertEqual(self.verdict(reviews=[ai_review(state="CHANGES_REQUESTED", commit="old"), ai_review()])[0],
+                         "merge")
+
+    def test_approval_from_other_bots_or_people_is_not_the_ai_pass(self):
+        self.assertEqual(self.verdict(reviews=[ai_review(login="copilot-pull-request-reviewer[bot]")])[0], "waiting")
+        self.assertEqual(self.verdict(reviews=[{"user": {"login": "sdelamo"}, "state": "APPROVED",
+                                                "commit_id": HEAD}])[0], "waiting")
+
+    def test_maintainer_change_request_blocks(self):
+        reviews = [ai_review(), {"user": {"login": "sdelamo"}, "state": "CHANGES_REQUESTED", "commit_id": HEAD}]
+        self.assertEqual(self.verdict(reviews=reviews), ("skip", "changes requested by sdelamo"))
+        reviews = [ai_review(), {"user": {"login": "outsider"}, "state": "CHANGES_REQUESTED", "commit_id": HEAD}]
+        self.assertEqual(self.verdict(reviews=reviews)[0], "merge")
+
+    def test_checks_must_all_pass(self):
+        runs = GREEN + [{"id": 9, "name": "native", "status": "in_progress", "conclusion": None}]
+        self.assertEqual(self.verdict(runs=runs), ("waiting", "native still running"))
+        runs = GREEN + [{"id": 9, "name": "native", "status": "completed", "conclusion": "failure"}]
+        self.assertEqual(self.verdict(runs=runs), ("skip", "native failed"))
+        self.assertEqual(self.verdict(statuses=[{"context": "license/cla", "state": "pending"}])[0], "waiting")
+        self.assertEqual(self.verdict(statuses=[{"context": "license/cla", "state": "failure"}])[0], "skip")
+        self.assertEqual(self.verdict(statuses=[{"context": "license/cla", "state": "success"}])[0], "merge")
+
+    def test_newest_run_of_a_check_counts(self):
+        runs = GREEN + [{"id": 10, "name": "build (25)", "status": "completed", "conclusion": "failure"}]
+        self.assertEqual(self.verdict(runs=runs)[0], "skip")
+        runs = [{"id": -1, "name": "build (25)", "status": "completed", "conclusion": "failure"}] + GREEN
+        self.assertEqual(self.verdict(runs=runs)[0], "merge")
+
+    def test_required_and_tier_checks_must_have_run(self):
+        self.assertEqual(self.verdict(required=["Java CI passed"]), ("waiting", "Java CI passed not reported yet"))
+        self.assertEqual(self.verdict(runs=passed("risk-tier", "build (25)")),
+                         ("waiting", "review-policy not reported yet"))
+
+
+class FakeAutomergeGitHub:
+    def __init__(self, pulls, reviews, runs, files=("docs/a.adoc",), merge_error=None, classic=("Java CI passed",),
+                 run_pages=1):
+        self.pulls, self.reviews, self.runs, self.files, self.merge_error = pulls, reviews, runs, files, merge_error
+        self.classic, self.run_pages = classic, run_pages
+        self.merges = []
+
+    def events(self, number):
+        return t0_labelled()
+
+    def paginate(self, path):
+        if path.startswith("pulls?"):
+            return self.pulls
+        if path.endswith("/reviews"):
+            return self.reviews
+        return [{"type": "required_status_checks",
+                 "parameters": {"required_status_checks": [{"context": "build (25)"}]}}]
+
+    def request(self, method, path, data=None):
+        if method == "PUT":
+            if self.merge_error:
+                raise self.merge_error
+            self.merges.append((path, data))
+            return {"merged": True}, ""
+        if "/check-runs?" in path:
+            page = int(path.rsplit("page=", 1)[1])
+            size = -(-len(self.runs) // self.run_pages)
+            return {"total_count": len(self.runs), "check_runs": self.runs[(page - 1) * size:page * size]}, ""
+        if path.endswith("protection/required_status_checks"):
+            if self.classic is None:
+                import urllib.error
+                raise urllib.error.HTTPError(path, 404, "Not Found", {}, None)
+            return {"contexts": list(self.classic)}, ""
+        return {"statuses": []}, ""
+
+    def changed_files(self, number):
+        return [{"filename": name} for name in self.files]
+
+    def permission(self, login):
+        return "write" if login == "committer" else "read"
+
+
+class RunAutomergeTest(unittest.TestCase):
+    def run_automerge(self, github, dry_run=False):
+        original, rt.GitHub = rt.GitHub, lambda *args: github
+        environment = dict(os.environ)
+        os.environ.pop("GITHUB_STEP_SUMMARY", None)
+        try:
+            args = ["--rules", _GLOBAL, "automerge"] + (["--dry-run"] if dry_run else [])
+            return rt.main(args)
+        finally:
+            rt.GitHub = original
+            os.environ.clear()
+            os.environ.update(environment)
+
+    def test_merges_with_head_sha_in_every_pilot_repository(self):
+        github = FakeAutomergeGitHub([t0_pull(), t0_pull(labels=("risk-tier: T1",))], [ai_review()],
+                                     GREEN + passed("Java CI passed"))
+        self.assertEqual(self.run_automerge(github), 0)
+        self.assertEqual(len(github.merges), len(EMPTY["automerge"]["repositories"]))
+        self.assertEqual(github.merges[0], ("pulls/7/merge", {"sha": HEAD, "merge_method": "squash"}))
+
+    def test_classic_required_check_must_run(self):
+        github = FakeAutomergeGitHub([t0_pull()], [ai_review()], GREEN)
+        self.assertEqual(self.run_automerge(github), 0)
+        self.assertEqual(github.merges, [])
+        github = FakeAutomergeGitHub([t0_pull()], [ai_review()], GREEN, classic=None)
+        self.assertEqual(self.run_automerge(github), 0)
+        self.assertEqual(len(github.merges), len(EMPTY["automerge"]["repositories"]))
+
+    def test_reads_every_page_of_check_runs(self):
+        runs = GREEN + passed("Java CI passed") + [{"id": 99, "name": "native", "status": "completed",
+                                                    "conclusion": "failure"}]
+        github = FakeAutomergeGitHub([t0_pull()], [ai_review()], runs, run_pages=3)
+        self.assertEqual(self.run_automerge(github), 0)
+        self.assertEqual(github.merges, [])
+
+    def test_unexpected_error_is_reported_and_others_continue(self):
+        github = FakeAutomergeGitHub([{"number": 1, "labels": [{"name": "risk-tier: T0"}]}], [], GREEN)
+        self.assertEqual(self.run_automerge(github), 1)
+
+    def test_dry_run_merges_nothing(self):
+        github = FakeAutomergeGitHub([t0_pull()], [ai_review()], GREEN + passed("Java CI passed"))
+        self.assertEqual(self.run_automerge(github, dry_run=True), 0)
+        self.assertEqual(github.merges, [])
+
+    def test_waits_without_ai_approval(self):
+        github = FakeAutomergeGitHub([t0_pull()], [], GREEN)
+        self.assertEqual(self.run_automerge(github), 0)
+        self.assertEqual(github.merges, [])
+
+    def test_refused_merge_leaves_it_open(self):
+        import urllib.error
+        error = urllib.error.HTTPError("u", 405, "Method Not Allowed", {}, None)
+        github = FakeAutomergeGitHub([t0_pull()], [ai_review()], GREEN + passed("Java CI passed"), merge_error=error)
+        self.assertEqual(self.run_automerge(github), 0)
+        error = urllib.error.HTTPError("u", 500, "Server Error", {}, None)
+        github = FakeAutomergeGitHub([t0_pull()], [ai_review()], GREEN + passed("Java CI passed"), merge_error=error)
+        self.assertEqual(self.run_automerge(github), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

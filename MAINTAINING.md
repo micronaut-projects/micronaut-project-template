@@ -222,7 +222,8 @@ comments and requests changes, but it never approves: approval stays with mainta
 The `review-policy` check says whether a pull request has the reviews its tier needs. It runs in `risk-tier.yml` after
 the labels are set, and again in `review-policy.yml` on every submitted or dismissed review:
 
-* T0: no person's review. The AI first pass is enough, and the pull request may merge itself.
+* T0: no person's review. The AI first pass is enough, and in the repos of the T0 auto-merge pilot the pull request
+  merges itself (see below).
 * T1: one approval from a maintainer.
 * T2: one approval from a maintainer and, for each changed file that the repo's `CODEOWNERS` assigns, an approval from
   one of its owners. Repos without `CODEOWNERS` need any maintainer.
@@ -248,6 +249,26 @@ push, edit or label change.
 
 External contributors do not have to fill in the declaration. If it is left empty, the AI reviewer asks once and sets the
 tier itself, and the pull request is not blocked on the AI use field.
+
+#### T0 auto-merge
+
+Every half hour, `t0-automerge.yml` in the template repo merges the open T0 pull requests of the repos listed under
+`[automerge] repositories` in `.github/risk-tiers.global.toml`: core, data, security and serialization for now. Only
+the template's list counts, so a repo cannot add itself. A pull request merges, squashed, as micronaut-build, when:
+
+* its only tier label is `risk-tier: T0`, added by the risk-tier check or by a maintainer other than the author, and
+  it is not a draft;
+* its author has write access and is not a bot (Renovate and the files sync merge their own pull requests);
+* it changes nothing on the fixed T2 paths, such as workflows, the build scripts or the tier rules;
+* no maintainer has requested changes;
+* an AI reviewer in `[automerge] ai_reviewers` approved its head commit, and none asks for changes. A comment is not an
+  approval, and a push after the approval waits for a new one;
+* `risk-tier`, `review-policy`, the checks that the branch's rulesets or classic protection require, and every other
+  check on the head commit passed.
+
+Anything else waits for the next run or stays open for a maintainer, and the job summary says why. To stop it in a
+repo, remove the repo from the list, or have a maintainer relabel the pull request. Run the workflow by hand with
+`dry_run` to see what it would merge.
 
 ### Automated pull requests
 

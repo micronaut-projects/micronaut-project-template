@@ -7,3 +7,4 @@
 - risk-tier-tests.yml
 - sync-automerge.yml
 - org-sync.yml
+- t0-automerge.yml

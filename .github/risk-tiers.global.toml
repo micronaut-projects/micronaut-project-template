@@ -120,6 +120,14 @@ maintainers = ["alvarosanchez", "dstepanov", "graemerocher", "sdelamo", "yawkat"
 # repository turns it on in its own .github/risk-tiers.toml. While it is false the check only reports.
 enforce = false
 
+[automerge]
+# T0 pull requests in these repositories merge themselves, without a person's review, once an AI reviewer below has
+# approved their head commit and every check on it has passed. t0-automerge.yml in the template runs it. Only the
+# template's copy counts: a repository's own rules cannot add itself.
+repositories = ["micronaut-core", "micronaut-data", "micronaut-security", "micronaut-serialization"]
+ai_reviewers = ["cliponaut[bot]"]
+merge_method = "squash"
+
 [bots]
 # Pull requests opened by bots are not sent to Jev. GitHub Apps (logins ending in [bot]) are bots, and so are these
 # accounts. A bot other than Renovate gets the tier of the path rules alone.
