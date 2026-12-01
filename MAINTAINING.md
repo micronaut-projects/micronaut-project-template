@@ -268,13 +268,15 @@ the template's list counts, so a repo cannot add itself. A pull request merges, 
   it is not a draft;
 * its author has write access and is not a bot (Renovate and the files sync merge their own pull requests);
 * it changes nothing on the fixed T2 paths, such as workflows, the build scripts or the tier rules;
-* no maintainer has requested changes;
+* nobody but the author has requested changes;
 * the AI reviewer's last verdict, by one of `[review] ai_reviewers`, approves its head commit, or an earlier commit
   with exactly the same changes. A comment is not an approval, and a push after the approval waits for a new one;
-* `risk-tier`, `review-policy`, the checks that the branch's rulesets or classic protection require, and every other
-  check on the head commit passed.
+* `risk-tier`, `review-policy`, the checks that the branch's rulesets or classic protection require, each from the app
+  they name, and every other check and commit status on the head commit passed.
 
-Anything else waits for the next run or stays open for a maintainer, and the job summary says why. To stop it in a
+It reads the pull request and its reviews again just before merging, and waits for the next run if anything changed.
+When it cannot read a permission or a check, it leaves the pull request open. Anything else waits for the next run or
+stays open for a maintainer, and the job summary says why. To stop it in a
 repo, remove the repo from the list, or have a maintainer relabel the pull request. Run the workflow by hand with
 `dry_run` to see what it would merge.
 

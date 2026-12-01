@@ -127,8 +127,11 @@ PROTECTED_PATHS = CLASSIFIER_PATHS + SUPPLY_CHAIN_PATHS
 MERGE_METHODS = ("merge", "squash", "rebase")
 # Check run conclusions that let a T0 pull request merge itself.
 PASSING_CONCLUSIONS = {"success", "neutral", "skipped"}
-# The checks a T0 pull request must have passed on its head commit, whatever the branch rules require.
-AUTOMERGE_CHECKS = ("risk-tier", "review-policy")
+# The GitHub Actions app, which reports the jobs of workflows.
+GITHUB_ACTIONS_APP_ID = 15368
+# The checks a T0 pull request must have passed on its head commit, whatever the branch rules require, with the app
+# that must report them.
+AUTOMERGE_CHECKS = (("risk-tier", GITHUB_ACTIONS_APP_ID), ("review-policy", GITHUB_ACTIONS_APP_ID))
 # Repository permissions that may relabel a pull request to a lower tier. Anyone who can label may raise it.
 LOWERING_PERMISSIONS = {"admin", "maintain", "write"}
 
@@ -1599,7 +1602,9 @@ def ai_approval(reviews, ai_reviewers, head, same_changes=lambda commit: False):
 def checks_verdict(check_runs, statuses, required):
     """Whether every check on the head commit passed and every required one ran. Check runs count by app and name, the
     newest run of each, so that a rerun replaces a failed run but a run of another app never hides it; commit statuses
-    count by context. Returns (state, reason) with state passed, waiting or failed."""
+    count by context. ``required`` holds (name, app id) pairs: a required check bound to an app is met only by a
+    passing run of that app, and one with no app by any passing run or status of that name. Returns (state, reason)
+    with state passed, waiting or failed."""
     runs = {}
     for run in sorted(check_runs, key=lambda run: run.get("id", 0)):
         runs[((run.get("app") or {}).get("id"), run.get("name"))] = run
@@ -1616,21 +1621,31 @@ def checks_verdict(check_runs, statuses, required):
     pending = sorted({name for name, result in results if result == "pending"})
     if pending:
         return "waiting", f"{', '.join(pending)} still running"
-    missing = sorted(set(required) - {name for name, _ in results})
+    passed = {(name, app) for (app, name), run in runs.items()
+              if run.get("status") == "completed" and run.get("conclusion") in PASSING_CONCLUSIONS}
+    passed |= {(status.get("context"), None) for status in statuses if status.get("state") == "success"}
+    passed_names = {name for name, _ in passed}
+    missing = sorted({name for name, app in required
+                      if ((name, app) not in passed if app is not None else name not in passed_names)})
     if missing:
         return "waiting", f"{', '.join(missing)} not reported yet"
     return "passed", "every check passed"
 
 
 def t0_merge_verdict(pull_request, paths, reviews, check_runs, statuses, required, rules, may_approve, events,
-                     same_changes=lambda commit: False):
+                     same_changes=lambda commit: False, has_write=None):
     """Whether a T0 pull request may merge without a person's review. Returns (state, reason): merge, waiting
     (look again on the next run) or skip (a person has to act, or the pull request is not one for this workflow).
 
     It needs exactly the T0 label, added last by the risk-tier workflow or by a maintainer other than the author (a
     writer may relabel their own pull request, but not to skip review), an author with write access who is not a bot (bots merge their own updates), no
     file on the fixed T2 paths, no change request from a maintainer, an AI reviewer's approval of the head commit, the
-    risk-tier and review-policy checks and every other check passed, and the checks the branch rules require."""
+    risk-tier and review-policy checks and every other check passed, and the checks the branch rules require.
+
+    ``may_approve(login)`` says whether a login is a maintainer, ``has_write(login)`` whether it has write access to the
+    repository (by default the same); both should raise rather than answer no when they cannot tell. A change request
+    from any person but the author blocks it, whoever they are."""
+    has_write = has_write or may_approve
     config = rules["automerge"]
     labels = {label["name"] for label in pull_request.get("labels", [])}
     tiers = [tier for tier, name in TIER_LABELS.items() if name in labels]
@@ -1645,13 +1660,12 @@ def t0_merge_verdict(pull_request, paths, reviews, check_runs, statuses, require
         return "skip", f"labelled T0 by {labelled_by or 'nobody known'}, not by the risk-tier check or another maintainer"
     if bot_author(user, rules):
         return "skip", "opened by a bot, which merges its own updates"
-    if not may_approve(author):
+    if not has_write(author):
         return "skip", "the author has no write access, so a maintainer merges it"
     protected = [path for path in paths if matches_any(path, PROTECTED_PATHS)]
     if protected:
         return "skip", f"changes `{protected[0]}`, which is always T2"
-    blockers = sorted(login for login, state in latest_reviews(reviews, author).items()
-                      if state == "CHANGES_REQUESTED" and may_approve(login))
+    blockers = sorted(login for login, state in latest_reviews(reviews, author).items() if state == "CHANGES_REQUESTED")
     if blockers:
         return "skip", f"changes requested by {', '.join(blockers)}"
     approved, reason = ai_approval(reviews, review_rules(rules)["ai_reviewers"], pull_request["head"]["sha"],
@@ -1676,15 +1690,44 @@ def check_runs(github, sha):
         page += 1
 
 
+def commit_statuses(github, sha):
+    """Every commit status context of a commit, from the combined status, page by page."""
+    statuses, page = [], 1
+    while True:
+        answer, _ = github.request("GET", f"commits/{sha}/status?per_page=100&page={page}")
+        batch = (answer or {}).get("statuses", [])
+        statuses.extend(batch)
+        if len(batch) < 100 or len(statuses) >= (answer or {}).get("total_count", 0):
+            return statuses
+        page += 1
+
+
+def strict_permission(github, login):
+    """A user's permission on the repository, raising when it cannot be read, so that automerge leaves the pull
+    request open instead of guessing. A user GitHub does not know has none."""
+    try:
+        answer, _ = github.request("GET", f"collaborators/{urllib.parse.quote(login, safe='')}/permission")
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return "none"
+        raise
+    return (answer or {}).get("role_name") or (answer or {}).get("permission") or "none"
+
+
 def required_checks(github, branch):
-    """The checks a branch requires, from its rulesets and from classic branch protection."""
+    """The checks a branch requires, as (name, app id) pairs, from its rulesets and from classic branch protection.
+    The app id is None when any app may report the check."""
     quoted = urllib.parse.quote(branch, safe="")
-    required = [check["context"] for rule in github.paginate(f"rules/branches/{quoted}")
+    required = [(check["context"], check.get("integration_id")) for rule in github.paginate(f"rules/branches/{quoted}")
                 if rule.get("type") == "required_status_checks"
                 for check in rule.get("parameters", {}).get("required_status_checks", [])]
     try:
         classic, _ = github.request("GET", f"branches/{quoted}/protection/required_status_checks")
-        required += (classic or {}).get("contexts", [])
+        checks = (classic or {}).get("checks")
+        if checks:
+            required += [(check["context"], check.get("app_id")) for check in checks]
+        else:
+            required += [(context, None) for context in (classic or {}).get("contexts", [])]
     except urllib.error.HTTPError as error:
         if error.code != 404:
             raise
@@ -1713,10 +1756,13 @@ def run_automerge(args):
             continue
         permissions = {}
 
-        def may_approve(login):
+        def has_write(login):
             if login not in permissions:
-                permissions[login] = login in maintainers or github.permission(login) in APPROVING_PERMISSIONS
+                permissions[login] = strict_permission(github, login) in APPROVING_PERMISSIONS
             return permissions[login]
+
+        def may_approve(login):
+            return login in maintainers or has_write(login)
 
         for pull_request in pulls:
             if TIER_LABELS["T0"] not in {label["name"] for label in pull_request.get("labels", [])}:
@@ -1728,17 +1774,26 @@ def run_automerge(args):
                 reviews = github.paginate(f"pulls/{number}/reviews")
                 events = github.events(number)
                 runs = check_runs(github, sha)
-                status, _ = github.request("GET", f"commits/{sha}/status")
+                statuses = commit_statuses(github, sha)
                 required = required_checks(github, base)
-                state, reason = t0_merge_verdict(pull_request, paths, reviews, runs, (status or {}).get("statuses", []),
-                                                 required, rules, may_approve, events,
-                                                 lambda commit: github.same_changes(commit, sha, base))
+                same = lambda commit: github.same_changes(commit, sha, base)
+                state, reason = t0_merge_verdict(pull_request, paths, reviews, runs, statuses, required, rules,
+                                                 may_approve, events, same, has_write)
                 if state == "merge" and args.dry_run:
                     reason = f"would merge: {reason}"
                 elif state == "merge":
-                    github.request("PUT", f"pulls/{number}/merge", {"sha": sha, "merge_method": config["merge_method"]})
-                    reason = f"merged: {reason}"
-                else:
+                    # Labels, reviews or the base may have changed while the checks were read: look again just before.
+                    fresh, _ = github.request("GET", f"pulls/{number}")
+                    again, why = t0_merge_verdict(fresh, paths, github.paginate(f"pulls/{number}/reviews"), runs,
+                                                  statuses, required, rules, may_approve, github.events(number), same,
+                                                  has_write)
+                    if again != "merge" or fresh["head"]["sha"] != sha or fresh["base"]["ref"] != base:
+                        state, reason = "waiting", f"changed while it was checked ({why}); looking again next run"
+                    else:
+                        github.request("PUT", f"pulls/{number}/merge",
+                                       {"sha": sha, "merge_method": config["merge_method"]})
+                        reason = f"merged: {reason}"
+                if state != "merge":
                     reason = f"{'waiting' if state == 'waiting' else 'left open'}: {reason}"
             except urllib.error.HTTPError as error:
                 reason = f"left open: GitHub answered {error.code} ({error.reason})"
