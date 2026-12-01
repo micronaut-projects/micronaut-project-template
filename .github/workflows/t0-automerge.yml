@@ -1,0 +1,44 @@
+name: Merge T0 pull requests
+# Merges the T0 pull requests of the repositories in [automerge] of .github/risk-tiers.global.toml, without a person's
+# review, once an AI reviewer approved their head commit and every check on it passed. The rules are in
+# t0_merge_verdict of .github/scripts/risk-tier.py and in MAINTAINING.md, under "T0 auto-merge". It runs every half
+# hour instead of on each pull request, so that one place holds the token that merges. Only the template runs it: it is
+# not synced.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Report what would merge, without merging
+        type: boolean
+        default: true
+  schedule:
+    - cron: '15,45 * * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: t0-automerge
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: github.repository == 'micronaut-projects/micronaut-project-template'
+    runs-on: ubuntu-latest
+    steps:
+      - name: "📥 Checkout the script and the global rules"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/risk-tier.py
+            .github/risk-tiers.global.toml
+          sparse-checkout-cone-mode: false
+      - name: "🔀 Merge approved T0 pull requests whose checks passed"
+        env:
+          # micronaut-build's token, so that the merge commit triggers the push workflows of the repository.
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          python3 .github/scripts/risk-tier.py --rules .github/risk-tiers.global.toml automerge \
+            $([ "${DRY_RUN}" = "true" ] && echo --dry-run)

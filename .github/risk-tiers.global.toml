@@ -119,6 +119,23 @@ maintainers = ["alvarosanchez", "dstepanov", "graemerocher", "sdelamo", "yawkat"
 # Whether the review-policy check fails until a pull request has the reviews its tier needs, and requests them. A
 # repository turns it on in its own .github/risk-tiers.toml. While it is false the check only reports.
 enforce = false
+# Every tier needs the pass of one of these AI reviewers on the latest commit, except for pull requests by bots, which
+# the AI reviewer skips. A review of an earlier commit still counts while the pull request changes the same lines, as
+# after a clean merge of the base branch.
+ai_reviewers = ["cliponaut[bot]"]
+require_ai_pass = true
+
+[automerge]
+# T0 pull requests in these repositories merge themselves, without a person's review, once an AI reviewer of [review]
+# has approved their head commit and every check on it has passed. t0-automerge.yml in the template runs it. Only the
+# template's copy counts: a repository's own rules cannot add itself.
+repositories = ["micronaut-core", "micronaut-data", "micronaut-security", "micronaut-serialization"]
+merge_method = "squash"
+
+[kpi]
+# KPI 2 counts a merged pull request as one where people found a correctness defect after the AI pass when Jev's
+# probability reaches this value.
+correctness_at = 0.5
 
 [bots]
 # Pull requests opened by bots are not sent to Jev. GitHub Apps (logins ending in [bot]) are bots, and so are these
