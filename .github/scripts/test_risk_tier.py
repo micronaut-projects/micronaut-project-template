@@ -1386,8 +1386,12 @@ class SameChangesTest(unittest.TestCase):
 
     def test_clean_merge_keeps_the_changes(self):
         change = {"filename": "A.java", "status": "modified", "patch": "@@ -1,2 +1,3 @@\n a\n+b"}
+        self.assertTrue(self.github({"old": [change], "new": [dict(change)]}).same_changes("old", "new", "5.0.x"))
+
+    def test_moved_change_is_not_the_same(self):
+        change = {"filename": "A.java", "status": "modified", "patch": "@@ -1,2 +1,3 @@\n a\n+b"}
         moved = dict(change, patch="@@ -10,2 +12,3 @@\n a\n+b")
-        self.assertTrue(self.github({"old": [change], "new": [moved]}).same_changes("old", "new", "5.0.x"))
+        self.assertFalse(self.github({"old": [change], "new": [moved]}).same_changes("old", "new", "5.0.x"))
 
     def test_new_change_in_a_merge_is_seen(self):
         change = {"filename": "A.java", "status": "modified", "patch": "@@ -1,2 +1,3 @@\n a\n+b"}
@@ -1409,6 +1413,26 @@ class SameChangesTest(unittest.TestCase):
 
 class AiPassTest(unittest.TestCase):
     AI = ["cliponaut[bot]"]
+
+    def ai_check(self, conclusion, status="completed", run_id=1, slug="cliponaut"):
+        return {"id": run_id, "name": "AI first pass", "status": status, "conclusion": conclusion,
+                "app": {"slug": slug}, "output": {"title": "Diff too large"}}
+
+    def test_declined_review_needs_a_maintainer_in_every_tier(self):
+        ai = rt.ai_unavailable([self.ai_check("neutral")], self.AI)
+        self.assertTrue(ai["reviewed"])
+        self.assertIn("Diff too large", ai["reason"])
+        self.assertFalse(rt.review_verdict("T0", [], [], set(), set(), ai)[0])
+        self.assertTrue(rt.review_verdict("T0", [], [], {"sdelamo"}, set(), ai)[0])
+        self.assertFalse(rt.review_verdict("T1", [], [], set(), set(), ai)[0])
+        self.assertTrue(rt.review_verdict("T1", [], [], {"sdelamo"}, set(), ai)[0])
+
+    def test_only_a_finished_neutral_check_of_the_ai_reviewer_declines(self):
+        self.assertIsNone(rt.ai_unavailable([], self.AI))
+        self.assertIsNone(rt.ai_unavailable([self.ai_check("success")], self.AI))
+        self.assertIsNone(rt.ai_unavailable([self.ai_check(None, status="in_progress")], self.AI))
+        self.assertIsNone(rt.ai_unavailable([self.ai_check("neutral", slug="other")], self.AI))
+        self.assertIsNone(rt.ai_unavailable([self.ai_check("neutral"), self.ai_check(None, "queued", 2)], self.AI))
 
     def test_no_review_waits(self):
         state = rt.ai_review_state([], self.AI, HEAD)
@@ -1494,6 +1518,15 @@ class AutomergeTest(unittest.TestCase):
                          "waiting")
         self.assertEqual(self.verdict(statuses=[{"context": "license/cla", "state": "success"}],
                                       required=[("license/cla", None)])[0], "merge")
+
+    def test_policy_checks_must_succeed_not_skip(self):
+        skipped = [dict(run, conclusion="skipped") if run["name"] == "risk-tier" else run for run in GREEN]
+        self.assertEqual(self.verdict(runs=skipped)[0], "skip")
+        neutral = [dict(run, conclusion="neutral") if run["name"] == "review-policy" else run for run in GREEN]
+        self.assertEqual(self.verdict(runs=neutral)[0], "skip")
+        other = GREEN + [{"id": 50, "name": "native", "status": "completed", "conclusion": "skipped",
+                          "app": {"id": rt.GITHUB_ACTIONS_APP_ID}}]
+        self.assertEqual(self.verdict(runs=other)[0], "merge")
 
     def test_author_needs_write_even_when_listed_as_maintainer(self):
         state = rt.t0_merge_verdict(t0_pull(author="sdelamo"), ["docs/a.adoc"], [ai_review()], GREEN, [], [], EMPTY,
@@ -1687,6 +1720,24 @@ class RunAutomergeTest(unittest.TestCase):
         self.assertEqual(self.run_automerge(github), 1)
         self.assertEqual(github.merges, [])
 
+    def test_check_failing_just_before_merge_waits(self):
+        github = FakeAutomergeGitHub([t0_pull()], [ai_review()], GREEN + passed("Java CI passed"))
+        reads = []
+        request = github.request
+
+        def flaky(method, path, data=None):
+            if "/check-runs?" in path:
+                reads.append(path)
+                if len(reads) > 1:
+                    failing = GREEN + passed("Java CI passed") + [{"id": 99, "name": "native", "status": "completed",
+                                                                   "conclusion": "failure", "app": {"id": 1}}]
+                    return {"total_count": len(failing), "check_runs": failing}, ""
+            return request(method, path, data)
+        github.request = flaky
+        self.assertEqual(self.run_automerge(github), 0)
+        self.assertEqual(github.merges, [])
+        self.assertGreater(len(reads), 1)
+
     def test_raised_tier_just_before_merge_waits(self):
         github = FakeAutomergeGitHub([t0_pull()], [ai_review()], GREEN + passed("Java CI passed"),
                                      fresh=t0_pull(labels=("risk-tier: T1",)))
@@ -1748,8 +1799,19 @@ class Kpi2Test(unittest.TestCase):
                     comment("renovate[bot]", "noise", "2026-12-01T11:40:00Z", user_type="Bot"),
                     comment("graemerocher", "", "2026-12-01T11:50:00Z")]
         conversation = rt.review_conversation(self.PULL, reviews, comments, self.AI, EMPTY)
-        self.assertEqual(conversation["ai"], ["Null check missing", "A.java: Here"])
-        self.assertEqual(conversation["human"], ["This races", "B.java: Wrong default"])
+        self.assertEqual(conversation["ai"], ["[2026-12-01T10:00:00Z] Null check missing",
+                                              "[2026-12-01T10:00:01Z] A.java: Here"])
+        self.assertEqual(conversation["human"], ["[2026-12-01T11:00:00Z] This races",
+                                                 "[2026-12-01T11:30:00Z] B.java: Wrong default"])
+
+    def test_later_ai_comment_keeps_its_time(self):
+        reviews = [review("cliponaut[bot]", "COMMENTED", "2026-12-01T10:00:00Z", "Looks fine", "Bot"),
+                   review("yawkat", "CHANGES_REQUESTED", "2026-12-01T11:00:00Z", "This races"),
+                   review("cliponaut[bot]", "CHANGES_REQUESTED", "2026-12-01T12:00:00Z", "This races", "Bot")]
+        conversation = rt.review_conversation(self.PULL, reviews, [], self.AI, EMPTY)
+        self.assertEqual(conversation["ai"][-1], "[2026-12-01T12:00:00Z] This races")
+        self.assertLess(conversation["human"][0], conversation["ai"][-1])
+        self.assertIn("no AI reviewer comment made before it", rt.KPI2_INSTRUCTIONS)
 
     def test_fit_keeps_main_ai_review_and_last_comment(self):
         state = rt.fit_conversation("t", {"ai": ["a" * 50, "b" * 50], "human": ["c" * 50, "d" * 50]}, limit=250)
@@ -1847,19 +1909,31 @@ class RunKpi2Test(unittest.TestCase):
         results = self.run_kpi2(FakeKpiGitHub(self.ITEMS, self.REVIEWS, []), asked)
         self.assertEqual(len(results), 1)
         self.assertEqual((results[0]["tier"], results[0]["ai_pass"], results[0]["finding"]), ("T1", True, True))
-        self.assertEqual(asked[0]["comments_by_people_after_the_ai_review"], ["This races"])
+        self.assertEqual(asked[0]["comments_by_people_after_the_ai_review"], ["[2026-12-01T11:00:00Z] This races"])
 
     def test_no_jev_only_counts(self):
         asked = []
         results = self.run_kpi2(FakeKpiGitHub(self.ITEMS, self.REVIEWS, []), asked, ["--no-jev"])
         self.assertEqual(asked, [])
         self.assertEqual(results[0]["comments_after_ai"], 1)
+        summary = rt.kpi2_summary(results, measured=False)
+        self.assertIn("| All tiers | 1 | 1 | not measured |", summary)
+        self.assertNotIn("0.0%", summary)
+
+    def test_searches_public_repositories_only(self):
+        github = FakeKpiGitHub(self.ITEMS, self.REVIEWS, [])
+        searched = []
+        request = github.request
+        github.request = lambda method, path, data=None: searched.append(path) or request(method, path, data)
+        self.run_kpi2(github, [])
+        self.assertTrue(searched and all("is%3Apublic" in path for path in searched))
 
     def test_conversation_comments_count(self):
         asked = []
         comments = [comment("yawkat", "This breaks null handling", "2026-12-01T11:00:00Z")]
         results = self.run_kpi2(FakeKpiGitHub(self.ITEMS, self.REVIEWS[:1], comments), asked)
-        self.assertEqual(asked[0]["comments_by_people_after_the_ai_review"], ["This breaks null handling"])
+        self.assertEqual(asked[0]["comments_by_people_after_the_ai_review"],
+                         ["[2026-12-01T11:00:00Z] This breaks null handling"])
 
     def test_unreadable_pull_request_is_reported_not_fatal(self):
         class Broken(FakeKpiGitHub):

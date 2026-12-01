@@ -921,9 +921,11 @@ class GitHub:
         return self.paginate(f"issues/{number}/events")
 
     def same_changes(self, reviewed, head, base):
-        """Whether the pull request changes the same lines at ``head`` as it did at ``reviewed``, each measured from where
-        it leaves the ``base`` branch: true after a clean merge or rebase onto the base branch, false as soon as a
-        commit, or a merge that resolves conflicts, changes anything of its own. False when it cannot be told, such as
+        """Whether the pull request makes exactly the same changes at ``head`` as it did at ``reviewed``, each measured
+        from where it leaves the ``base`` branch: patches are compared whole, hunk headers included, so a change that
+        moves to other lines never counts as the same. True after a clean merge or rebase onto the base branch that did
+        not touch the files the pull request changes; false as soon as a commit, or a merge that resolves conflicts,
+        changes anything of its own, or when the base branch changed those files. False when it cannot be told, such as
         for binary files or very large changes."""
         def changes(commit):
             answer, _ = self.request("GET", f"compare/{urllib.parse.quote(base, safe='')}...{commit}")
@@ -934,8 +936,7 @@ class GitHub:
             for change in files:
                 if change.get("patch") is None and change.get("status") != "removed":
                     return None
-                lines = [line for line in (change.get("patch") or "").splitlines() if not line.startswith("@@")]
-                result[change["filename"]] = (change.get("status"), change.get("previous_filename"), lines)
+                result[change["filename"]] = (change.get("status"), change.get("previous_filename"), change.get("patch"))
             return result
         try:
             before, after = changes(reviewed), changes(head)
@@ -1502,6 +1503,8 @@ def run_review(args):
         base = (pull_request.get("base") or {}).get("ref")
         ai = ai_review_state(reviews, policy["ai_reviewers"], head,
                              lambda commit: bool(base) and github.same_changes(commit, head, base))
+        if not ai["reviewed"] and head:
+            ai = ai_unavailable(check_runs(github, head), policy["ai_reviewers"]) or ai
     passed, reasons = review_verdict(tier, paths, codeowners, approvers, blockers, ai)
 
     notes = []
@@ -1584,6 +1587,23 @@ def ai_review_state(reviews, ai_reviewers, head, same_changes=lambda commit: Fal
     return {"reviewed": True, "state": last["state"], "reason": words[last["state"]]}
 
 
+def ai_unavailable(check_runs, ai_reviewers):
+    """The AI pass when the AI reviewer declined to review the head commit: its newest check run there completed as
+    neutral, as it does for a change too large to review. Every tier then needs a maintainer's approval instead, T0
+    included, and such a pull request never merges on its own. None when the AI reviewer has not declined."""
+    runs = [run for run in check_runs
+            if f"{((run.get('app') or {}).get('slug') or '').lower()}[bot]" in ai_reviewers]
+    if not runs:
+        return None
+    run = max(runs, key=lambda run: run.get("id", 0))
+    if run.get("status") != "completed" or run.get("conclusion") != "neutral":
+        return None
+    title = ((run.get("output") or {}).get("title") or "").strip()
+    return {"reviewed": True, "state": None, "unavailable": True,
+            "reason": "the AI reviewer did not review this commit" + (f" ({title})" if title else "")
+                      + ", so a maintainer's approval stands in for it"}
+
+
 def ai_approval(reviews, ai_reviewers, head, same_changes=lambda commit: False):
     """Whether the AI reviewer's last verdict approves the head commit (see ai_review_state). A comment is not an
     approval, and an approval of an earlier commit covers the head only when the changes are the same."""
@@ -1599,12 +1619,13 @@ def ai_approval(reviews, ai_reviewers, head, same_changes=lambda commit: False):
     return False, "no AI reviewer has approved it"
 
 
-def checks_verdict(check_runs, statuses, required):
+def checks_verdict(check_runs, statuses, required, must_succeed=()):
     """Whether every check on the head commit passed and every required one ran. Check runs count by app and name, the
     newest run of each, so that a rerun replaces a failed run but a run of another app never hides it; commit statuses
     count by context. ``required`` holds (name, app id) pairs: a required check bound to an app is met only by a
-    passing run of that app, and one with no app by any passing run or status of that name. Returns (state, reason)
-    with state passed, waiting or failed."""
+    passing run of that app, and one with no app by any passing run or status of that name. ``must_succeed`` holds
+    (name, app id) pairs that only a run concluding success meets: a skipped or neutral run of them did no work. Returns
+    (state, reason) with state passed, waiting or failed."""
     runs = {}
     for run in sorted(check_runs, key=lambda run: run.get("id", 0)):
         runs[((run.get("app") or {}).get("id"), run.get("name"))] = run
@@ -1629,6 +1650,10 @@ def checks_verdict(check_runs, statuses, required):
                       if ((name, app) not in passed if app is not None else name not in passed_names)})
     if missing:
         return "waiting", f"{', '.join(missing)} not reported yet"
+    unfinished = sorted({name for name, app in must_succeed
+                         if (runs.get((app, name)) or {}).get("conclusion") != "success"})
+    if unfinished:
+        return "failed", f"{', '.join(unfinished)} did not succeed"
     return "passed", "every check passed"
 
 
@@ -1672,7 +1697,7 @@ def t0_merge_verdict(pull_request, paths, reviews, check_runs, statuses, require
                                    same_changes)
     if not approved:
         return "waiting", reason
-    state, checks = checks_verdict(check_runs, statuses, set(required) | set(AUTOMERGE_CHECKS))
+    state, checks = checks_verdict(check_runs, statuses, set(required) | set(AUTOMERGE_CHECKS), AUTOMERGE_CHECKS)
     if state != "passed":
         return ("waiting" if state == "waiting" else "skip"), checks
     return "merge", f"T0, {reason}, {checks}"
@@ -1784,9 +1809,10 @@ def run_automerge(args):
                 elif state == "merge":
                     # Labels, reviews or the base may have changed while the checks were read: look again just before.
                     fresh, _ = github.request("GET", f"pulls/{number}")
-                    again, why = t0_merge_verdict(fresh, paths, github.paginate(f"pulls/{number}/reviews"), runs,
-                                                  statuses, required, rules, may_approve, github.events(number), same,
-                                                  has_write)
+                    again, why = t0_merge_verdict(fresh, paths, github.paginate(f"pulls/{number}/reviews"),
+                                                  check_runs(github, sha), commit_statuses(github, sha),
+                                                  required_checks(github, base), rules, may_approve,
+                                                  github.events(number), same, has_write)
                     if again != "merge" or fresh["head"]["sha"] != sha or fresh["base"]["ref"] != base:
                         state, reason = "waiting", f"changed while it was checked ({why}); looking again next run"
                     else:
@@ -1817,8 +1843,9 @@ def run_automerge(args):
 
 KPI2_INSTRUCTIONS = (
     "These are the comments of an AI code reviewer on a pull request to a Micronaut framework module, followed by the "
-    "comments that people made on it after the AI review. Does any comment by a person point out a correctness defect "
-    "in the change that the AI reviewer's comments did not already raise? A correctness defect is wrong behaviour: a "
+    "comments that people made on it after the AI review. Each comment starts with the time it was made. Does any "
+    "comment by a person point out a correctness defect in the change that no AI reviewer comment made before it had "
+    "already raised? An AI comment that repeats a defect after a person reported it does not count as raising it. A correctness defect is wrong behaviour: a "
     "bug, a case the code mishandles, a broken contract, a concurrency, security or data-loss problem. Style, naming, "
     "documentation, tests to add, refactorings and design preferences are not correctness defects, and neither are "
     "questions that do not show a defect.")
@@ -1858,7 +1885,7 @@ def review_conversation(pull_request, reviews, comments, ai_reviewers, rules):
         text = (item.get("body") or "").strip()
         if not text:
             continue
-        entry = f"{item['path']}: {text}" if item.get("path") else text
+        entry = f"[{comment_time(item)}] " + (f"{item['path']}: {text}" if item.get("path") else text)
         if login in ai_reviewers:
             ai.append(entry)
         elif login != author and not bot_author(user, rules) and comment_time(item) >= first:
@@ -1897,13 +1924,22 @@ def ask_correctness(state, api_key, rules, url=JEV_URL, opener=urllib.request.ur
     return reply["answers"]["correctness"]["noul"]
 
 
-def kpi2_summary(results):
+def kpi2_summary(results, measured=True):
     """The KPI 2 table: of the merged pull requests the AI reviewer reviewed, the share where people found a correctness
-    defect afterwards, overall and per tier."""
+    defect afterwards, overall and per tier. When Jev was not asked (``measured`` false), the table shows how many pull
+    requests would need classifying instead, and no share."""
     reviewed = [result for result in results if result["ai_pass"] and not result.get("error")]
-    lines = ["| Scope | Merged with an AI pass | Correctness found by people after it | Share |", "|---|---|---|---|"]
+    if measured:
+        lines = ["| Scope | Merged with an AI pass | Correctness found by people after it | Share |", "|---|---|---|---|"]
+    else:
+        lines = ["| Scope | Merged with an AI pass | With comments by people after it, not classified | Share |",
+                 "|---|---|---|---|"]
     scopes = [("All tiers", reviewed)] + [(tier, [r for r in reviewed if r["tier"] == tier]) for tier in TIERS]
     for name, group in scopes:
+        if not measured:
+            pending = sum(1 for result in group if result.get("comments_after_ai"))
+            lines.append(f"| {name} | {len(group)} | {pending} | not measured |")
+            continue
         found = sum(1 for result in group if result["finding"])
         share = f"{100 * found / len(group):.1f}%" if group else "n/a"
         lines.append(f"| {name} | {len(group)} | {found} | {share} |")
@@ -1936,7 +1972,8 @@ def run_kpi2(args):
     while day <= calendar.timegm(until):
         date = time.strftime("%Y-%m-%d", time.gmtime(day))
         day += 86400
-        query = f"org:{args.owner} is:pr is:merged merged:{date}"
+        # Public repositories only: the report is public, and private pull requests must not reach it or Jev.
+        query = f"org:{args.owner} is:public is:pr is:merged merged:{date}"
         page = 1
         while True:
             found, _ = search.request("GET", f"{api_url}/search/issues?q={urllib.parse.quote(query)}&per_page=100"
@@ -1975,7 +2012,7 @@ def run_kpi2(args):
             page += 1
             time.sleep(2)
         time.sleep(2)
-    text = kpi2_summary(results)
+    text = kpi2_summary(results, measured=not args.no_jev)
     if args.no_jev:
         candidates = sum(1 for result in results if result.get("comments_after_ai"))
         text += (f"\n\nWithout Jev: {candidates} pull requests have comments by people after the AI pass, so they "
