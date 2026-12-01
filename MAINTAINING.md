@@ -222,11 +222,19 @@ comments and requests changes, but it never approves: approval stays with mainta
 The `review-policy` check says whether a pull request has the reviews its tier needs. It runs in `risk-tier.yml` after
 the labels are set, and again in `review-policy.yml` on every submitted or dismissed review:
 
-* T0: no person's review. The AI first pass is enough, and in the repos of the T0 auto-merge pilot the pull request
-  merges itself (see below).
+* T0: no person's review. The AI reviewer's approval is enough, and in the repos of the T0 auto-merge pilot the pull
+  request merges itself (see below). When the AI reviewer only comments or asks for changes, a maintainer's approval
+  takes its place.
 * T1: one approval from a maintainer.
 * T2: one approval from a maintainer and, for each changed file that the repo's `CODEOWNERS` assigns, an approval from
   one of its owners. Repos without `CODEOWNERS` need any maintainer.
+
+Every tier also waits for the AI first pass: a review by one of `[review] ai_reviewers` on the latest commit, with
+any verdict. Its last approval or change request counts, so its replies in review threads do not take it back. A review
+of an earlier commit still counts while the pull request changes exactly the same lines, as after a clean merge of the
+base branch, which the AI reviewer does not review again. If it does not review a new push, mention it on the
+pull request. The AI reviewer's change requests never block T1 or T2, since a person reviews those anyway. Pull requests
+by bots, which the AI reviewer skips, need no AI pass. `require_ai_pass = false` in a repo's rules turns this off.
 
 A maintainer is anyone in `[review] maintainers`, or anyone with write access to the repo. The list is in the global
 rules, and a repo's own rules can replace it. A change
@@ -261,14 +269,26 @@ the template's list counts, so a repo cannot add itself. A pull request merges, 
 * its author has write access and is not a bot (Renovate and the files sync merge their own pull requests);
 * it changes nothing on the fixed T2 paths, such as workflows, the build scripts or the tier rules;
 * no maintainer has requested changes;
-* an AI reviewer in `[automerge] ai_reviewers` approved its head commit, and none asks for changes. A comment is not an
-  approval, and a push after the approval waits for a new one;
+* the AI reviewer's last verdict, by one of `[review] ai_reviewers`, approves its head commit, or an earlier commit
+  with exactly the same changes. A comment is not an approval, and a push after the approval waits for a new one;
 * `risk-tier`, `review-policy`, the checks that the branch's rulesets or classic protection require, and every other
   check on the head commit passed.
 
 Anything else waits for the next run or stays open for a maintainer, and the job summary says why. To stop it in a
 repo, remove the repo from the list, or have a maintainer relabel the pull request. Run the workflow by hand with
 `dry_run` to see what it would merge.
+
+#### KPI 2
+
+KPI 2 is the share of merged pull requests where people found a correctness defect after the AI pass. Its target, 7%,
+decides when T1 can go AI-only. Every Monday, `kpi-report.yml` in the template measures the week before, for every
+repo: for each merged pull request that a bot did not open and that one of `[review] ai_reviewers` reviewed, Jev reads
+the AI reviewer's comments and the comments people made after its first review, in reviews, review threads and the
+conversation. It counts the pull request when they
+point out a correctness defect the AI reviewer did not raise, with a probability of at least `[kpi] correctness_at`.
+Pull requests with no comments after the AI pass count as no finding, without asking Jev. The job summary has the
+share overall and per tier, and the pull requests it counted, so that a maintainer can check them. Run it by hand for
+other dates, or locally with `risk-tier.py kpi2 --since ... --until ... --no-jev` to count without Jev.
 
 ### Automated pull requests
 

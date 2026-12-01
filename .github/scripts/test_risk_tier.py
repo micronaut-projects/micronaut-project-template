@@ -1257,6 +1257,9 @@ class FakeReviewGitHub:
     def permission(self, login):
         return "write" if login == "committer" else "read"
 
+    def same_changes(self, reviewed, head, base):
+        return reviewed == "merged-base" and base == "5.0.x"
+
 
 class RunReviewTest(unittest.TestCase):
     def run_review(self, github, enforce, request=True, tier="T1"):
@@ -1298,9 +1301,40 @@ class RunReviewTest(unittest.TestCase):
         self.assertEqual(github.posts, [])
 
     def test_committer_approval_passes(self):
-        github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [], "requested_teams": []},
-                                  [{"user": {"login": "committer"}, "state": "APPROVED"}], ["a/src/main/A.java"])
+        github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [], "requested_teams": [],
+                                   "head": {"sha": HEAD}},
+                                  [ai_review(state="COMMENTED"), {"user": {"login": "committer"}, "state": "APPROVED"}],
+                                  ["a/src/main/A.java"])
         self.assertEqual(self.run_review(github, enforce=True), 0)
+
+    def test_committer_approval_without_ai_pass_fails(self):
+        github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [], "requested_teams": [],
+                                   "head": {"sha": HEAD}},
+                                  [{"user": {"login": "committer"}, "state": "APPROVED"}], ["a/src/main/A.java"])
+        self.assertEqual(self.run_review(github, enforce=True), 1)
+
+    def test_ai_pass_before_a_merge_of_the_base_counts(self):
+        github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [], "requested_teams": [],
+                                   "head": {"sha": HEAD}},
+                                  [ai_review(commit="merged-base"), {"user": {"login": "committer"}, "state": "APPROVED"}],
+                                  ["a/src/main/A.java"])
+        github.pull_request["base"] = {"ref": "5.0.x"}
+        self.assertEqual(self.run_review(github, enforce=True), 0)
+        github.reviews[0] = ai_review(commit="pushed-since")
+        self.assertEqual(self.run_review(github, enforce=True), 1)
+
+    def test_bot_pull_requests_need_no_ai_pass(self):
+        github = FakeReviewGitHub({"user": {"login": "renovate[bot]", "type": "Bot"}, "requested_reviewers": [],
+                                   "requested_teams": [], "head": {"sha": HEAD}},
+                                  [{"user": {"login": "committer"}, "state": "APPROVED"}], ["build.gradle"])
+        self.assertEqual(self.run_review(github, enforce=True), 0)
+
+    def test_t0_needs_ai_approval_when_enforced(self):
+        pull = {"user": {"login": "x"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
+        self.assertEqual(self.run_review(FakeReviewGitHub(dict(pull), [], ["README.md"]), enforce=True, tier="T0"), 1)
+        self.assertEqual(self.run_review(FakeReviewGitHub(dict(pull), [ai_review()], ["README.md"]), enforce=True,
+                                         tier="T0"), 0)
+        self.assertEqual(self.run_review(FakeReviewGitHub(dict(pull), [], ["README.md"]), enforce=False, tier="T0"), 0)
 
     def test_outsider_review_does_not_stop_the_request(self):
         github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [], "requested_teams": []},
@@ -1342,6 +1376,97 @@ def passed(*names):
 
 
 GREEN = passed("risk-tier", "review-policy", "build (25)")
+
+
+class SameChangesTest(unittest.TestCase):
+    def github(self, files):
+        github = rt.GitHub("token", "micronaut-projects/x")
+        github.request = lambda method, path, data=None: ({"files": files[path.rsplit("...", 1)[1]]}, "")
+        return github
+
+    def test_clean_merge_keeps_the_changes(self):
+        change = {"filename": "A.java", "status": "modified", "patch": "@@ -1,2 +1,3 @@\n a\n+b"}
+        moved = dict(change, patch="@@ -10,2 +12,3 @@\n a\n+b")
+        self.assertTrue(self.github({"old": [change], "new": [moved]}).same_changes("old", "new", "5.0.x"))
+
+    def test_new_change_in_a_merge_is_seen(self):
+        change = {"filename": "A.java", "status": "modified", "patch": "@@ -1,2 +1,3 @@\n a\n+b"}
+        edited = {"filename": "A.java", "status": "modified", "patch": "@@ -1,2 +1,3 @@\n a\n+c"}
+        extra = {"filename": "B.java", "status": "added", "patch": "@@ -0,0 +1 @@\n+x"}
+        self.assertFalse(self.github({"old": [change], "new": [edited]}).same_changes("old", "new", "5.0.x"))
+        self.assertFalse(self.github({"old": [change], "new": [change, extra]}).same_changes("old", "new", "5.0.x"))
+
+    def test_binary_or_unreadable_is_not_the_same(self):
+        binary = {"filename": "a.png", "status": "modified"}
+        self.assertFalse(self.github({"old": [binary], "new": [binary]}).same_changes("old", "new", "5.0.x"))
+        github = rt.GitHub("token", "micronaut-projects/x")
+
+        def fail(method, path, data=None):
+            raise rt.urllib.error.HTTPError(path, 404, "Not Found", {}, None)
+        github.request = fail
+        self.assertFalse(github.same_changes("old", "new", "5.0.x"))
+
+
+class AiPassTest(unittest.TestCase):
+    AI = ["cliponaut[bot]"]
+
+    def test_no_review_waits(self):
+        state = rt.ai_review_state([], self.AI, HEAD)
+        self.assertFalse(state["reviewed"])
+        self.assertIsNone(state["state"])
+
+    def test_any_verdict_on_the_head_is_a_pass(self):
+        for verdict in ("APPROVED", "CHANGES_REQUESTED", "COMMENTED"):
+            state = rt.ai_review_state([ai_review(state=verdict)], self.AI, HEAD)
+            self.assertTrue(state["reviewed"], verdict)
+            self.assertEqual(state["state"], verdict)
+
+    def test_last_verdict_counts_and_replies_or_dismissed_ones_do_not(self):
+        state = rt.ai_review_state([ai_review(), ai_review(state="DISMISSED", commit="later")], self.AI, HEAD)
+        self.assertEqual((state["reviewed"], state["state"]), (True, "APPROVED"))
+        state = rt.ai_review_state([ai_review(), ai_review(state="COMMENTED", commit="old")], self.AI, HEAD)
+        self.assertEqual((state["reviewed"], state["state"]), (True, "APPROVED"))
+        state = rt.ai_review_state([ai_review(), ai_review(state="CHANGES_REQUESTED", commit="old")], self.AI, HEAD)
+        self.assertFalse(state["reviewed"])
+        state = rt.ai_review_state([ai_review(state="COMMENTED", commit="old"), ai_review(state="COMMENTED")], self.AI,
+                                   HEAD)
+        self.assertEqual((state["reviewed"], state["state"]), (True, "COMMENTED"))
+
+    def test_earlier_commit_counts_only_when_merges_follow(self):
+        self.assertFalse(rt.ai_review_state([ai_review(commit="old")], self.AI, HEAD)["reviewed"])
+        self.assertTrue(rt.ai_review_state([ai_review(commit="old")], self.AI, HEAD,
+                                           lambda commit: commit == "old")["reviewed"])
+
+    def test_other_reviewers_are_not_the_ai_pass(self):
+        reviews = [ai_review(login="copilot-pull-request-reviewer[bot]"),
+                   {"user": {"login": "sdelamo"}, "state": "APPROVED", "commit_id": HEAD}]
+        self.assertFalse(rt.ai_review_state(reviews, self.AI, HEAD)["reviewed"])
+
+    def test_verdict_waits_for_ai_pass_on_every_tier(self):
+        waiting = rt.ai_review_state([], self.AI, HEAD)
+        for tier in rt.TIERS:
+            self.assertFalse(rt.review_verdict(tier, ["README.md"], [], {"sdelamo"}, set(), waiting)[0], tier)
+
+    def test_t0_needs_ai_or_maintainer_approval(self):
+        verdict = lambda state, approvers=(): rt.review_verdict(
+            "T0", ["README.md"], [], set(approvers), set(),
+            rt.ai_review_state([ai_review(state=state)], self.AI, HEAD))[0]
+        self.assertTrue(verdict("APPROVED"))
+        self.assertFalse(verdict("COMMENTED"))
+        self.assertFalse(verdict("CHANGES_REQUESTED"))
+        self.assertTrue(verdict("CHANGES_REQUESTED", {"sdelamo"}))
+
+    def test_ai_change_request_does_not_block_t1(self):
+        ai = rt.ai_review_state([ai_review(state="CHANGES_REQUESTED")], self.AI, HEAD)
+        self.assertTrue(rt.review_verdict("T1", ["a/src/main/A.java"], [], {"sdelamo"}, set(), ai)[0])
+        self.assertFalse(rt.review_verdict("T1", ["a/src/main/A.java"], [], set(), set(), ai)[0])
+
+    def test_rules_require_the_ai_pass(self):
+        policy = rt.review_rules(EMPTY)
+        self.assertTrue(policy["require_ai_pass"])
+        self.assertEqual(policy["ai_reviewers"], ["cliponaut[bot]"])
+        with self.assertRaises(ValueError):
+            rt.review_rules({"review": {"require_ai_pass": True, "ai_reviewers": []}})
 
 
 class AutomergeTest(unittest.TestCase):
@@ -1404,6 +1529,7 @@ class AutomergeTest(unittest.TestCase):
         self.assertEqual(self.verdict(reviews=[ai_review(), ai_review(state="CHANGES_REQUESTED")])[0], "waiting")
         self.assertEqual(self.verdict(reviews=[ai_review(state="CHANGES_REQUESTED", commit="old"), ai_review()])[0],
                          "merge")
+        self.assertEqual(self.verdict(reviews=[ai_review(), ai_review(state="COMMENTED")])[0], "merge")
 
     def test_approval_from_other_bots_or_people_is_not_the_ai_pass(self):
         self.assertEqual(self.verdict(reviews=[ai_review(login="copilot-pull-request-reviewer[bot]")])[0], "waiting")
@@ -1446,6 +1572,9 @@ class FakeAutomergeGitHub:
 
     def events(self, number):
         return t0_labelled()
+
+    def same_changes(self, reviewed, head, base):
+        return False
 
     def paginate(self, path):
         if path.startswith("pulls?"):
@@ -1536,6 +1665,165 @@ class RunAutomergeTest(unittest.TestCase):
         error = urllib.error.HTTPError("u", 500, "Server Error", {}, None)
         github = FakeAutomergeGitHub([t0_pull()], [ai_review()], GREEN + passed("Java CI passed"), merge_error=error)
         self.assertEqual(self.run_automerge(github), 1)
+
+
+def comment(login, body, at, path=None, user_type="User"):
+    item = {"user": {"login": login, "type": user_type}, "body": body, "created_at": at}
+    if path:
+        item["path"] = path
+    return item
+
+
+def review(login, state, at, body="", user_type="User"):
+    return {"user": {"login": login, "type": user_type}, "state": state, "body": body, "submitted_at": at,
+            "commit_id": HEAD}
+
+
+class Kpi2Test(unittest.TestCase):
+    AI = ["cliponaut[bot]"]
+    PULL = {"user": {"login": "author"}, "title": "Fix it"}
+
+    def test_no_ai_review_does_not_count(self):
+        reviews = [review("sdelamo", "APPROVED", "2026-12-01T10:00:00Z", "LGTM")]
+        self.assertIsNone(rt.review_conversation(self.PULL, reviews, [], self.AI, EMPTY))
+
+    def test_only_comments_by_people_after_the_first_ai_review(self):
+        reviews = [review("sdelamo", "COMMENTED", "2026-12-01T09:00:00Z", "before the AI"),
+                   review("cliponaut[bot]", "CHANGES_REQUESTED", "2026-12-01T10:00:00Z", "Null check missing",
+                          "Bot"),
+                   review("yawkat", "CHANGES_REQUESTED", "2026-12-01T11:00:00Z", "This races"),
+                   review("author", "COMMENTED", "2026-12-01T12:00:00Z", "Fixed")]
+        comments = [comment("cliponaut[bot]", "Here", "2026-12-01T10:00:01Z", "A.java", "Bot"),
+                    comment("dstepanov", "Wrong default", "2026-12-01T11:30:00Z", "B.java"),
+                    comment("renovate[bot]", "noise", "2026-12-01T11:40:00Z", user_type="Bot"),
+                    comment("graemerocher", "", "2026-12-01T11:50:00Z")]
+        conversation = rt.review_conversation(self.PULL, reviews, comments, self.AI, EMPTY)
+        self.assertEqual(conversation["ai"], ["Null check missing", "A.java: Here"])
+        self.assertEqual(conversation["human"], ["This races", "B.java: Wrong default"])
+
+    def test_fit_keeps_main_ai_review_and_last_comment(self):
+        state = rt.fit_conversation("t", {"ai": ["a" * 50, "b" * 50], "human": ["c" * 50, "d" * 50]}, limit=250)
+        self.assertLessEqual(len(json.dumps(state)), 250)
+        self.assertEqual(state["ai_reviewer_comments"], ["a" * 50])
+        self.assertIn("d" * 50, state["comments_by_people_after_the_ai_review"])
+
+    def test_fit_cuts_long_comments(self):
+        state = rt.fit_conversation("t", {"ai": ["a" * 10], "human": ["x" * 90000]})
+        self.assertLessEqual(len(json.dumps(state)), rt.JEV_MAX_STATE)
+        self.assertTrue(state["comments_by_people_after_the_ai_review"][0].endswith("[cut]"))
+
+    def test_ask_correctness(self):
+        sent = {}
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return json.dumps({"answers": {"correctness": {"type": "noul", "noul": 0.8}}}).encode()
+
+        def opener(request, timeout):
+            sent["body"] = json.loads(request.data)
+            return Response()
+
+        self.assertEqual(rt.ask_correctness({"title": "t"}, "key", EMPTY, opener=opener), 0.8)
+        self.assertEqual(sent["body"]["questions"]["correctness"]["type"], "noul")
+        with self.assertRaises(RuntimeError):
+            rt.ask_correctness({}, None, EMPTY)
+
+    def test_summary_shares_by_tier(self):
+        results = [{"url": "u1", "tier": "T1", "ai_pass": True, "finding": True, "probability": 0.9},
+                   {"url": "u2", "tier": "T1", "ai_pass": True, "finding": False, "probability": 0.1},
+                   {"url": "u3", "tier": "T2", "ai_pass": True, "finding": False, "probability": 0.0},
+                   {"url": "u4", "tier": None, "ai_pass": False, "finding": False, "probability": 0.0}]
+        text = rt.kpi2_summary(results)
+        self.assertIn("| All tiers | 3 | 1 | 33.3% |", text)
+        self.assertIn("| T1 | 2 | 1 | 50.0% |", text)
+        self.assertIn("| T0 | 0 | 0 | n/a |", text)
+        self.assertIn("- u1 (T1, 0.90)", text)
+
+    def test_invalid_threshold_fails(self):
+        with self.assertRaises(ValueError):
+            rt.validate_rules(rt.merge_rules(EMPTY, {"kpi": {"correctness_at": 2}}))
+        self.assertEqual(EMPTY["kpi"]["correctness_at"], 0.5)
+
+
+class FakeKpiGitHub:
+    def __init__(self, items, reviews, comments):
+        self.items, self.reviews, self.comments = items, reviews, comments
+
+    def request(self, method, path, data=None):
+        return {"items": self.items if path.endswith("&page=1") else []}, ""
+
+    def paginate(self, path):
+        if path.endswith("/reviews"):
+            return self.reviews
+        return self.comments if path.startswith("issues/") else []
+
+
+class RunKpi2Test(unittest.TestCase):
+    def run_kpi2(self, github, asked, extra=()):
+        import tempfile
+        original, rt.GitHub = rt.GitHub, lambda *args: github
+        ask, rt.ask_correctness = rt.ask_correctness, lambda state, key, rules: asked.append(state) or 0.7
+        sleep, rt.time.sleep = rt.time.sleep, lambda seconds: None
+        environment = dict(os.environ)
+        os.environ.pop("GITHUB_STEP_SUMMARY", None)
+        with tempfile.TemporaryDirectory() as directory:
+            output = os.path.join(directory, "kpi2.json")
+            try:
+                rt.main(["--rules", _GLOBAL, "kpi2", "--since", "2026-12-01", "--until", "2026-12-01",
+                         "--output", output] + list(extra))
+                with open(output) as output_file:
+                    return json.load(output_file)
+            finally:
+                rt.GitHub, rt.ask_correctness, rt.time.sleep = original, ask, sleep
+                os.environ.clear()
+                os.environ.update(environment)
+
+    ITEMS = [{"number": 1, "title": "Fix", "html_url": "u1", "user": {"login": "author"},
+              "repository_url": "https://api.github.com/repos/micronaut-projects/micronaut-core",
+              "labels": [{"name": "risk-tier: T1"}]},
+             {"number": 2, "title": "Bump", "html_url": "u2", "user": {"login": "renovate[bot]", "type": "Bot"},
+              "repository_url": "https://api.github.com/repos/micronaut-projects/micronaut-core", "labels": []}]
+    REVIEWS = [review("cliponaut[bot]", "COMMENTED", "2026-12-01T10:00:00Z", "Looks fine", "Bot"),
+               review("yawkat", "CHANGES_REQUESTED", "2026-12-01T11:00:00Z", "This races")]
+
+    def test_classifies_people_comments_after_ai_pass_and_skips_bots(self):
+        asked = []
+        results = self.run_kpi2(FakeKpiGitHub(self.ITEMS, self.REVIEWS, []), asked)
+        self.assertEqual(len(results), 1)
+        self.assertEqual((results[0]["tier"], results[0]["ai_pass"], results[0]["finding"]), ("T1", True, True))
+        self.assertEqual(asked[0]["comments_by_people_after_the_ai_review"], ["This races"])
+
+    def test_no_jev_only_counts(self):
+        asked = []
+        results = self.run_kpi2(FakeKpiGitHub(self.ITEMS, self.REVIEWS, []), asked, ["--no-jev"])
+        self.assertEqual(asked, [])
+        self.assertEqual(results[0]["comments_after_ai"], 1)
+
+    def test_conversation_comments_count(self):
+        asked = []
+        comments = [comment("yawkat", "This breaks null handling", "2026-12-01T11:00:00Z")]
+        results = self.run_kpi2(FakeKpiGitHub(self.ITEMS, self.REVIEWS[:1], comments), asked)
+        self.assertEqual(asked[0]["comments_by_people_after_the_ai_review"], ["This breaks null handling"])
+
+    def test_unreadable_pull_request_is_reported_not_fatal(self):
+        class Broken(FakeKpiGitHub):
+            def paginate(self, path):
+                raise rt.urllib.error.HTTPError(path, 403, "Forbidden", {}, None)
+        results = self.run_kpi2(Broken(self.ITEMS, [], []), [])
+        self.assertIn("error", results[0])
+        self.assertIn("could not be read", rt.kpi2_summary(results))
+
+    def test_no_comments_after_ai_is_no_finding_without_asking(self):
+        asked = []
+        results = self.run_kpi2(FakeKpiGitHub(self.ITEMS, self.REVIEWS[:1], []), asked)
+        self.assertEqual(asked, [])
+        self.assertFalse(results[0]["finding"])
 
 
 if __name__ == "__main__":
