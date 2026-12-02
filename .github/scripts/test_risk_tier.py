@@ -1296,6 +1296,24 @@ class RunReviewTest(unittest.TestCase):
         self.assertEqual(self.run_review(FakeReviewGitHub(dict(pull), approved, ["a/src/main/A.java"]),
                                          enforce=True), 1)
 
+    def test_files_sync_pull_request_needs_no_review(self):
+        github = FakeReviewGitHub({"user": {"login": "micronaut-build"}, "requested_reviewers": [],
+                                   "requested_teams": [], "head": {"sha": HEAD}},
+                                  [], [".github/workflows/gradle.yml"], {"alvarosanchez": 0})
+        self.assertEqual(self.run_review(github, enforce=True, tier="T2"), 0)
+        self.assertEqual(github.posts, [])
+
+    def test_maintainer_change_request_still_blocks_skipped_author(self):
+        github = FakeReviewGitHub({"user": {"login": "micronaut-build"}, "requested_reviewers": [],
+                                   "requested_teams": [], "head": {"sha": HEAD}},
+                                  [{"user": {"login": "committer"}, "state": "CHANGES_REQUESTED", "commit_id": HEAD}],
+                                  [".github/workflows/gradle.yml"])
+        self.assertEqual(self.run_review(github, enforce=True, tier="T2"), 1)
+
+    def test_skip_authors_must_be_logins(self):
+        with self.assertRaises(ValueError):
+            rt.review_rules({"review": {"skip_authors": "micronaut-build"}})
+
     def test_requests_least_loaded_maintainer_and_fails(self):
         github = FakeReviewGitHub({"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": []},
                                   [], ["a/src/main/A.java"],

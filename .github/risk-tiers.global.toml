@@ -128,6 +128,9 @@ require_ai_pass = true
 # these names on the head commit is its verdict: success approves (enough for T0, which may then merge on its own),
 # failure blocks every tier.
 ai_checks = ["AI review"]
+# Pull requests by these accounts need no review, from people or the AI reviewer: micronaut-build opens the files sync
+# pull requests, whose changes were reviewed in the template. A maintainer's change request still blocks them.
+skip_authors = ["micronaut-build"]
 
 [automerge]
 # T0 pull requests in these repositories merge themselves, without a person's review, once an AI reviewer of [review]

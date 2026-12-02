@@ -1360,9 +1360,13 @@ def review_rules(rules):
     ai_checks = review.get("ai_checks", [])
     if not isinstance(ai_checks, list) or not all(isinstance(name, str) for name in ai_checks):
         raise ValueError("Invalid risk tier rules: [review] ai_checks must be a list of check names")
+    skip_authors = review.get("skip_authors", [])
+    if not isinstance(skip_authors, list) or not all(isinstance(login, str) for login in skip_authors):
+        raise ValueError("Invalid risk tier rules: [review] skip_authors must be a list of logins")
     return {"maintainers": [login.lower() for login in maintainers], "enforce": review.get("enforce", False),
             "ai_reviewers": [login.lower() for login in ai_reviewers],
-            "require_ai_pass": review.get("require_ai_pass", False), "ai_checks": ai_checks}
+            "require_ai_pass": review.get("require_ai_pass", False), "ai_checks": ai_checks,
+            "skip_authors": [login.lower() for login in skip_authors]}
 
 
 def parse_codeowners(text):
@@ -1502,8 +1506,11 @@ def run_review(args):
     states = latest_reviews(reviews, author)
     approvers = {login for login, state in states.items() if state == "APPROVED" and may_approve(login)}
     blockers = {login for login, state in states.items() if state == "CHANGES_REQUESTED" and may_approve(login)}
+    skipped = author in policy["skip_authors"]
     ai = None
-    if author in policy["ai_reviewers"]:
+    if skipped:
+        pass
+    elif author in policy["ai_reviewers"]:
         # The AI reviewer cannot review its own pull requests: its check run on the head commit gives its verdict.
         if policy["require_ai_pass"]:
             head = (pull_request.get("head") or {}).get("sha")
@@ -1516,12 +1523,16 @@ def run_review(args):
                              lambda commit: bool(base) and github.same_changes(commit, head, base))
         if not ai["reviewed"] and head:
             ai = ai_unavailable(check_runs(github, head), policy["ai_reviewers"]) or ai
-    passed, reasons = review_verdict(tier, paths, codeowners, approvers, blockers, ai)
+    if skipped and not blockers:
+        # Its changes were reviewed where they came from, such as the template pull request behind a files sync.
+        passed, reasons = True, [f"opened by {author}, whose pull requests need no review (`[review] skip_authors`)"]
+    else:
+        passed, reasons = review_verdict(tier, paths, codeowners, approvers, blockers, ai)
 
     notes = []
     requested = [user["login"] for user in pull_request.get("requested_reviewers", [])]
     teams = [team["slug"] for team in pull_request.get("requested_teams", [])]
-    if (policy["enforce"] and args.request and tier in ("T1", "T2") and not pull_request.get("draft")
+    if (policy["enforce"] and args.request and tier in ("T1", "T2") and not skipped and not pull_request.get("draft")
             and not requested and not teams and not approvers and not blockers):
         candidates = [login for login in policy["maintainers"] if login != author]
         owner = os.environ["GITHUB_REPOSITORY"].split("/")[0]
