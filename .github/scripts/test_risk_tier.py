@@ -1509,7 +1509,7 @@ def ai_check(conclusion="success", status="completed", run_id=500, name="AI revi
 
 class AiAuthoredTest(unittest.TestCase):
     AI = ["cliponaut[bot]"]
-    NAMES = ["AI review", "AI first pass"]
+    NAMES = ["AI review"]
 
     def test_check_conclusion_is_the_verdict(self):
         self.assertEqual(rt.ai_check_state([ai_check()], self.AI, self.NAMES)["state"], "APPROVED")
