@@ -26,6 +26,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # Reads the AI reviewer's check run on its own pull requests.
+      checks: read
     steps:
       - name: "📥 Checkout base branch"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

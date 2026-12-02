@@ -1505,8 +1505,10 @@ def run_review(args):
     ai = None
     if author in policy["ai_reviewers"]:
         # The AI reviewer cannot review its own pull requests: its check run on the head commit gives its verdict.
-        head = (pull_request.get("head") or {}).get("sha")
-        ai = ai_check_state(check_runs(github, head) if head else [], policy["ai_reviewers"], policy["ai_checks"])
+        if policy["require_ai_pass"]:
+            head = (pull_request.get("head") or {}).get("sha")
+            ai = ai_check_state(check_runs(github, head) if head else [], policy["ai_reviewers"], policy["ai_checks"],
+                                number)
     elif policy["require_ai_pass"] and not bot_author(pull_request.get("user"), rules):
         head = (pull_request.get("head") or {}).get("sha")
         base = (pull_request.get("base") or {}).get("ref")
@@ -1613,17 +1615,27 @@ def ai_unavailable(check_runs, ai_reviewers):
                       + ", so a maintainer's approval stands in for it"}
 
 
-def ai_check_state(check_runs, ai_reviewers, names):
+def ai_check_state(check_runs, ai_reviewers, names, number=None):
     """The AI pass of a pull request that an AI reviewer opened, which it cannot review: the newest of its check runs
     named in ``names`` on the head commit. Success approves; failure asks for changes and blocks every tier, since no
     person's approval can stand in for the reviewer's verdict on its own work; neutral leaves it to a maintainer, as
-    ai_unavailable does. Same shape as ai_review_state, with ``blocking`` set on a failure."""
+    ai_unavailable does. Same shape as ai_review_state, with ``blocking`` set on a failure.
+
+    A check run belongs to a commit, not to a pull request, so with ``number`` the run must name this pull request alone
+    among its ``pull_requests``: a run that also names another open pull request with the same head, such as a backport
+    of the same branch, cannot say which one it judged, and a maintainer decides instead."""
     runs = [run for run in check_runs
             if f"{((run.get('app') or {}).get('slug') or '').lower()}[bot]" in ai_reviewers and run.get("name") in names]
     if not runs:
         return {"reviewed": False, "state": None, "reason": "waiting for the AI reviewer's check on the latest commit"}
     run = max(runs, key=lambda run: run.get("id", 0))
     name = run.get("name")
+    if number is not None:
+        numbers = {pull.get("number") for pull in run.get("pull_requests") or []}
+        if numbers != {number}:
+            return {"reviewed": True, "state": None, "unavailable": True,
+                    "reason": f"the AI reviewer's `{name}` check is not tied to this pull request alone, so a "
+                              f"maintainer's approval stands in for it"}
     if run.get("status") != "completed":
         return {"reviewed": False, "state": None, "reason": f"waiting for the AI reviewer's `{name}` check"}
     conclusion = run.get("conclusion")
@@ -1733,7 +1745,7 @@ def t0_merge_verdict(pull_request, paths, reviews, check_runs, statuses, require
         return "skip", f"changes requested by {', '.join(blockers)}"
     if own:
         # The AI reviewer's own pull request: its check run on the head commit is its verdict.
-        ai = ai_check_state(check_runs, ai_reviewers, review_rules(rules)["ai_checks"])
+        ai = ai_check_state(check_runs, ai_reviewers, review_rules(rules)["ai_checks"], pull_request.get("number"))
         approved, reason = ai["state"] == "APPROVED", ai["reason"]
     else:
         approved, reason = ai_approval(reviews, ai_reviewers, pull_request["head"]["sha"], same_changes)

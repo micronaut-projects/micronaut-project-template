@@ -242,7 +242,9 @@ by bots, which the AI reviewer skips, need no AI pass. `require_ai_pass = false`
 The AI reviewer cannot review the pull requests it opens itself, such as the Engineer agent's fixes. On those, its
 check run on the head commit, named in `[review] ai_checks` ("AI review"), is its verdict: success counts as its
 approval, so a T0 one needs no person and may merge on its own; failure blocks every tier until a new push passes it.
-T1 and T2 still need their maintainer or code owner.
+T1 and T2 still need their maintainer or code owner. The check must name that pull request alone: when another open
+pull request shares its head commit, a maintainer's approval stands in for it. When the check finishes,
+`review-policy-refresh.yml` re-runs the `review-policy` job so that it reads the verdict without waiting for a review.
 
 A maintainer is anyone in `[review] maintainers`, or anyone with write access to the repo. The list is in the global
 rules, and a repo's own rules can replace it. A change

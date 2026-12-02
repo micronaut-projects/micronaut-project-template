@@ -1262,7 +1262,7 @@ class FakeReviewGitHub:
 
 
 class RunReviewTest(unittest.TestCase):
-    def run_review(self, github, enforce, request=True, tier="T1"):
+    def run_review(self, github, enforce, request=True, tier="T1", extra_rules=""):
         import tempfile
         with tempfile.TemporaryDirectory() as directory:
             event_path = os.path.join(directory, "event.json")
@@ -1270,7 +1270,7 @@ class RunReviewTest(unittest.TestCase):
                 json.dump({"pull_request": {"number": 7}}, event_file)
             repository_rules = os.path.join(directory, "risk-tiers.toml")
             with open(repository_rules, "w") as rules_file:
-                rules_file.write(f"[review]\nenforce = {'true' if enforce else 'false'}\n")
+                rules_file.write(f"[review]\nenforce = {'true' if enforce else 'false'}\n{extra_rules}")
             github.pull_request.setdefault("labels", [{"name": f"risk-tier: {tier}"}])
             original, rt.GitHub = rt.GitHub, lambda *args: github
             environment = dict(os.environ)
@@ -1286,6 +1286,15 @@ class RunReviewTest(unittest.TestCase):
                 rt.GitHub = original
                 os.environ.clear()
                 os.environ.update(environment)
+
+    def test_reviewer_pull_request_without_required_ai_pass_needs_only_a_maintainer(self):
+        pull = {"user": {"login": "cliponaut[bot]", "type": "Bot"}, "requested_reviewers": [{"login": "x"}],
+                "requested_teams": [], "head": {"sha": HEAD}}
+        approved = [{"user": {"login": "committer"}, "state": "APPROVED", "commit_id": HEAD}]
+        self.assertEqual(self.run_review(FakeReviewGitHub(pull, approved, ["a/src/main/A.java"]), enforce=True,
+                                         extra_rules="require_ai_pass = false\n"), 0)
+        self.assertEqual(self.run_review(FakeReviewGitHub(dict(pull), approved, ["a/src/main/A.java"]),
+                                         enforce=True), 1)
 
     def test_requests_least_loaded_maintainer_and_fails(self):
         github = FakeReviewGitHub({"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": []},
@@ -1415,7 +1424,7 @@ class AiPassTest(unittest.TestCase):
     AI = ["cliponaut[bot]"]
 
     def ai_check(self, conclusion, status="completed", run_id=1, slug="cliponaut"):
-        return {"id": run_id, "name": "AI first pass", "status": status, "conclusion": conclusion,
+        return {"id": run_id, "name": "AI review", "status": status, "conclusion": conclusion,
                 "app": {"slug": slug}, "output": {"title": "Diff too large"}}
 
     def test_declined_review_needs_a_maintainer_in_every_tier(self):
@@ -1493,8 +1502,9 @@ class AiPassTest(unittest.TestCase):
             rt.review_rules({"review": {"require_ai_pass": True, "ai_reviewers": []}})
 
 
-def ai_check(conclusion="success", status="completed", run_id=500, name="AI review", slug="cliponaut"):
-    return {"id": run_id, "name": name, "status": status, "conclusion": conclusion, "app": {"slug": slug, "id": 5956191}}
+def ai_check(conclusion="success", status="completed", run_id=500, name="AI review", slug="cliponaut", pulls=(7,)):
+    return {"id": run_id, "name": name, "status": status, "conclusion": conclusion, "app": {"slug": slug, "id": 5956191},
+            "pull_requests": [{"number": number} for number in pulls]}
 
 
 class AiAuthoredTest(unittest.TestCase):
@@ -1535,6 +1545,17 @@ class AiAuthoredTest(unittest.TestCase):
         self.assertEqual(verdict(GREEN)[0], "waiting")
         blocked = [{"user": {"login": "sdelamo", "type": "User"}, "state": "CHANGES_REQUESTED", "commit_id": HEAD}]
         self.assertEqual(verdict(GREEN + [ai_check()], blocked)[0], "skip")
+
+    def test_check_must_belong_to_this_pull_request_alone(self):
+        shared = rt.ai_check_state([ai_check(pulls=(7, 8))], self.AI, self.NAMES, 7)
+        self.assertTrue(shared["unavailable"])
+        self.assertIsNone(shared["state"])
+        self.assertTrue(rt.ai_check_state([ai_check(pulls=())], self.AI, self.NAMES, 7)["unavailable"])
+        self.assertEqual(rt.ai_check_state([ai_check()], self.AI, self.NAMES, 7)["state"], "APPROVED")
+        pull = t0_pull(author="cliponaut[bot]", user_type="Bot")
+        state = rt.t0_merge_verdict(pull, ["docs/a.adoc"], [], GREEN + [ai_check(pulls=(7, 8))], [], [], EMPTY,
+                                    lambda login: False, t0_labelled())
+        self.assertEqual(state[0], "waiting")
 
     def test_other_bots_still_do_not_auto_merge(self):
         pull = t0_pull(author="renovate[bot]", user_type="Bot")
