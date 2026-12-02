@@ -243,8 +243,9 @@ The AI reviewer cannot review the pull requests it opens itself, such as the Eng
 check run on the head commit, named in `[review] ai_checks` ("AI review"), is its verdict: success counts as its
 approval, so a T0 one needs no person and may merge on its own; failure blocks every tier until a new push passes it.
 T1 and T2 still need their maintainer or code owner. The check must name that pull request alone: when another open
-pull request shares its head commit, a maintainer's approval stands in for it. When the check finishes,
-`review-policy-refresh.yml` re-runs the `review-policy` job so that it reads the verdict without waiting for a review.
+pull request shares its head commit, a maintainer's approval stands in for it. The AI reviewer submits a
+comment-only review with its findings after the check finishes, and that review re-runs `review-policy`, which then
+reads the verdict.
 
 A maintainer is anyone in `[review] maintainers`, or anyone with write access to the repo. The list is in the global
 rules, and a repo's own rules can replace it. A change
