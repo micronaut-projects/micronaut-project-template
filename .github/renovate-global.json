@@ -79,6 +79,13 @@
       ],
       "groupName": "Micronaut dependencies",
       "groupSlug": "micronaut-dependencies"
+    },
+    {
+      "description": "micronaut-build gets a pull request of its own, outside the Micronaut dependencies group, so that build tooling fixes reach every repository without waiting for the BOM updates. Patches get their own pull request, so a pending minor upgrade does not hold them back, and merge themselves like other stable patches.",
+      "matchPackageNames": ["/^io\\.micronaut\\.build\\./"],
+      "groupName": "micronaut-build",
+      "groupSlug": "micronaut-build",
+      "separateMinorPatch": true
     }
   ]
 }
