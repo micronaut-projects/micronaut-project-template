@@ -113,8 +113,10 @@ task = "Build logic, CI, tests or repository maintenance that changes nothing us
 question = "Asks how to use Micronaut or for help with an application, rather than reporting a defect or asking for a change."
 
 [review]
-# Who the review-policy check asks to review T1 and T2 pull requests, picking the one with the fewest open review
-# requests in the organisation. Their approval always counts; anyone else's counts when they have write access.
+# The team the review-policy check asks to review T1 and T2 pull requests that nobody has been asked to review, once the
+# AI review is done. The team's GitHub auto-assignment picks one member, never the author. Code owners GitHub asks itself.
+team = "maintainers"
+# Maintainers: their approval always counts; anyone else's counts when they have write access.
 maintainers = ["alvarosanchez", "dstepanov", "graemerocher", "sdelamo", "yawkat"]
 # Whether the review-policy check fails until a pull request has the reviews its tier needs, and requests them. A
 # repository turns it on in its own .github/risk-tiers.toml. While it is false the check only reports.
