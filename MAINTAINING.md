@@ -247,6 +247,10 @@ pull request shares its head commit, a maintainer's approval stands in for it. T
 comment-only review with its findings after the check finishes, and that review re-runs `review-policy`, which then
 reads the verdict.
 
+Pull requests by the accounts in `[review] skip_authors` (micronaut-build) need no review at all: the files sync pull
+requests it opens carry changes that were reviewed in the template. The check passes for them and requests nobody,
+whatever their tier, unless a maintainer has requested changes. Their tier label is still set.
+
 A maintainer is anyone in `[review] maintainers`, or anyone with write access to the repo. The list is in the global
 rules, and a repo's own rules can replace it. A change
 request from a maintainer blocks every tier until it is dismissed or followed by an approval. People are asked last. Once the AI
