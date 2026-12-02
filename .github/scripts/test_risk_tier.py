@@ -1543,6 +1543,8 @@ class AiAuthoredTest(unittest.TestCase):
         self.assertEqual(verdict(GREEN + [ai_check()])[0], "merge")
         self.assertEqual(verdict(GREEN + [ai_check("failure")])[0], "waiting")
         self.assertEqual(verdict(GREEN)[0], "waiting")
+        # The global rules name only "AI review": the retired check name approves nothing.
+        self.assertEqual(verdict(GREEN + [ai_check(name="AI first pass")])[0], "waiting")
         blocked = [{"user": {"login": "sdelamo", "type": "User"}, "state": "CHANGES_REQUESTED", "commit_id": HEAD}]
         self.assertEqual(verdict(GREEN + [ai_check()], blocked)[0], "skip")
 
