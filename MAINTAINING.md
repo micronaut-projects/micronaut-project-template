@@ -239,6 +239,10 @@ neutral with no review (as it does for a change too large to review), a maintain
 in every tier, T0 included, and the pull request never merges on its own. The AI reviewer's change requests never block T1 or T2, since a person reviews those anyway. Pull requests
 by bots, which the AI reviewer skips, need no AI pass. `require_ai_pass = false` in a repo's rules turns this off.
 
+Pull requests by the accounts in `[review] skip_authors` (micronaut-build) need no review at all: the files sync pull
+requests it opens carry changes that were reviewed in the template. The check passes for them and requests nobody,
+whatever their tier, unless a maintainer has requested changes. Their tier label is still set.
+
 A maintainer is anyone in `[review] maintainers`, or anyone with write access to the repo. The list is in the global
 rules, and a repo's own rules can replace it. A change
 request from a maintainer blocks every tier until it is dismissed or followed by an approval. When no one has been asked
