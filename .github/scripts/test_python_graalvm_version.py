@@ -154,7 +154,10 @@ class MainTest(unittest.TestCase):
         output = os.path.join(root, "output")
         env = dict(os.environ, GITHUB_OUTPUT=output)
         result = subprocess.run([sys.executable, _SCRIPT], cwd=root, env=env, capture_output=True, text=True)
-        written = open(output, encoding="utf-8").read() if os.path.exists(output) else ""
+        written = ""
+        if os.path.exists(output):
+            with open(output, encoding="utf-8") as f:
+                written = f.read()
         return result, written
 
     def test_writes_github_output(self):
