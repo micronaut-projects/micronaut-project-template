@@ -28,6 +28,7 @@ jobs:
       present: ${{ steps.detect.outputs.present }}
       shards: ${{ steps.detect.outputs.shards }}
       shard-count: ${{ steps.detect.outputs.shard-count }}
+      graalvm-version: ${{ steps.graalvm.outputs.version }}
     steps:
       - name: "📥 Checkout repository"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -50,6 +51,64 @@ jobs:
           shards=$(printf ',%s' $(seq 1 "$count"))
           echo "shards=[${shards#,}]" >> "$GITHUB_OUTPUT"
           echo "Running the Python tests in $count job(s)"
+      - name: "🔍 Detect the GraalVM version"
+        id: graalvm
+        if: steps.detect.outputs.present == 'true'
+        # GraalPy only runs on the GraalVM JDK of its own Truffle line: GraalPy 25.6.x needs
+        # GraalVM 25.6, and a mismatch fails the Python compile with "Compiler initialization
+        # failed". Different repositories, and branches of one repository, use different GraalPy
+        # lines, so the version is read from the repository instead of pinned here. In order:
+        #   1. python-ci-graalvm-version=<version> in gradle.properties
+        #   2. the managed-graalpy version of gradle/libs.versions.toml (Micronaut Core)
+        #   3. the graalpy.version of the micronaut-core-bom the version catalog imports, through
+        #      its `micronaut` or `managed-micronaut-core` version
+        run: |
+          prop() {
+            sed -n "s/^$1[[:space:]]*=[[:space:]]*\([^[:space:]]*\)[[:space:]]*$/\1/p" "$2" 2>/dev/null | tail -n 1
+          }
+          catalog() {
+            sed -n "s/^$1[[:space:]]*=[[:space:]]*[\"']\([^\"']*\)[\"'].*$/\1/p" gradle/libs.versions.toml 2>/dev/null | head -n 1
+          }
+          version=$(prop python-ci-graalvm-version gradle.properties)
+          if [ -n "$version" ]; then
+            echo "GraalVM $version, from python-ci-graalvm-version in gradle.properties"
+          else
+            graalpy=$(catalog managed-graalpy)
+            if [ -n "$graalpy" ]; then
+              echo "GraalPy $graalpy, from managed-graalpy in gradle/libs.versions.toml"
+            else
+              core=$(catalog micronaut)
+              core="${core:-$(catalog managed-micronaut-core)}"
+              if [ -z "$core" ]; then
+                echo "::error::Cannot tell which GraalVM the Python tests need: gradle/libs.versions.toml has neither managed-graalpy nor a micronaut or managed-micronaut-core version. Set python-ci-graalvm-version in gradle.properties."
+                exit 1
+              fi
+              case "$core" in
+                *-SNAPSHOT)
+                  base="https://central.sonatype.com/repository/maven-snapshots/io/micronaut/micronaut-core-bom/$core"
+                  stamp=$(curl -fsSL --retry 3 "$base/maven-metadata.xml" | tr -d ' \n' | grep -o '<extension>pom</extension><value>[^<]*' | sed 's/.*<value>//')
+                  pom="$base/micronaut-core-bom-${stamp:-$core}.pom"
+                  ;;
+                *)
+                  pom="https://repo.maven.apache.org/maven2/io/micronaut/micronaut-core-bom/$core/micronaut-core-bom-$core.pom"
+                  ;;
+              esac
+              graalpy=$(curl -fsSL --retry 3 "$pom" | sed -n 's/.*<graalpy\.version>\([^<]*\)<\/graalpy\.version>.*/\1/p' | head -n 1)
+              if [ -z "$graalpy" ]; then
+                echo "::error::Cannot read graalpy.version from $pom. Set python-ci-graalvm-version in gradle.properties."
+                exit 1
+              fi
+              echo "GraalPy $graalpy, from micronaut-core-bom $core"
+            fi
+            # GraalPy 25.6.5.1 runs on GraalVM 25.6
+            version=$(echo "$graalpy" | cut -d. -f1-2)
+          fi
+          if ! echo "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)*$'; then
+            echo "::error::'$version' is not a GraalVM version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Running the Python tests on GraalVM $version"
   build:
     # Modules with a single shard keep the plain job and check names
     name: ${{ needs.detect.outputs.shard-count == '1' && 'build' || format('build ({0}/{1})', matrix.shard, needs.detect.outputs.shard-count) }}
@@ -91,7 +150,7 @@ jobs:
         with:
           distribution: 'graalvm'
           java-version: '25'
-          version: '25.4'
+          version: ${{ needs.detect.outputs.graalvm-version }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           native-image-job-reports: true
 
