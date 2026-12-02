@@ -1299,6 +1299,18 @@ class RunReviewTest(unittest.TestCase):
             self.assertEqual(self.run_review(github, enforce=True), 1)
             self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["maintainers"]})])
 
+    def test_requests_the_team_when_the_ai_review_gives_up_after_an_earlier_approval(self):
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
+        reviews = [ai_review(commit="older"), ai_review("COMMENTED", body="AI review could not finish: timed out")]
+        github = FakeReviewGitHub(dict(pull), reviews, ["a/src/main/A.java"])
+        self.assertEqual(self.run_review(github, enforce=True), 1)
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["maintainers"]})])
+        # A reply in a review thread on the new head is not a verdict and asks nobody.
+        reviews = [ai_review(commit="older"), ai_review("COMMENTED", body="Thanks, that answers it.")]
+        github = FakeReviewGitHub(dict(pull), reviews, ["a/src/main/A.java"])
+        self.run_review(github, enforce=True)
+        self.assertEqual(github.posts, [])
+
     def test_no_request_before_the_ai_review_or_after_its_change_request(self):
         pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
         for reviews in ([], [ai_review(state="CHANGES_REQUESTED")], [ai_review(commit="older")]):
@@ -1325,6 +1337,11 @@ class RunReviewTest(unittest.TestCase):
     def test_no_request_when_someone_is_asked(self):
         github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [{"login": "yawkat"}],
                                    "requested_teams": []}, [], ["a/src/main/A.java"])
+        self.assertEqual(self.run_review(github, enforce=True), 1)
+        self.assertEqual(github.posts, [])
+        # Even with the AI review in, a pending individual reviewer means nobody else is asked.
+        github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [{"login": "yawkat"}],
+                                   "requested_teams": [], "head": {"sha": HEAD}}, [ai_review()], ["a/src/main/A.java"])
         self.assertEqual(self.run_review(github, enforce=True), 1)
         self.assertEqual(github.posts, [])
 
@@ -1392,8 +1409,8 @@ def t0_pull(labels=("risk-tier: T0",), author="committer", draft=False, user_typ
             "labels": [{"name": name} for name in labels], "head": {"sha": HEAD}, "base": {"ref": "5.0.x"}}
 
 
-def ai_review(state="APPROVED", commit=HEAD, login="cliponaut[bot]"):
-    return {"user": {"login": login, "type": "Bot"}, "state": state, "commit_id": commit}
+def ai_review(state="APPROVED", commit=HEAD, login="cliponaut[bot]", body=""):
+    return {"user": {"login": login, "type": "Bot"}, "state": state, "commit_id": commit, "body": body}
 
 
 def t0_labelled(actor="github-actions[bot]"):
@@ -1509,6 +1526,19 @@ class AiPassTest(unittest.TestCase):
         self.assertFalse(verdict("COMMENTED"))
         self.assertFalse(verdict("CHANGES_REQUESTED"))
         self.assertTrue(verdict("CHANGES_REQUESTED", {"sdelamo"}))
+
+    def test_unfinished_review_on_the_head_replaces_an_older_verdict(self):
+        unfinished = ai_review("COMMENTED", body="AI review could not finish: the diff could not be read")
+        state = rt.ai_review_state([ai_review(commit="older"), unfinished], self.AI, HEAD)
+        self.assertTrue(state["reviewed"] and state["unavailable"])
+        self.assertFalse(rt.review_verdict("T0", ["README.md"], [], set(), set(), state)[0])
+        self.assertTrue(rt.review_verdict("T0", ["README.md"], [], {"sdelamo"}, set(), state)[0])
+        # A verdict on the head still wins, and an unfinished review on an older commit covers nothing.
+        self.assertEqual(rt.ai_review_state([unfinished, ai_review()], self.AI, HEAD)["state"], "APPROVED")
+        older = ai_review("COMMENTED", commit="older", body="AI review could not finish: x")
+        self.assertFalse(rt.ai_review_state([ai_review(commit="older"), older], self.AI, HEAD)["reviewed"])
+        reply = ai_review("COMMENTED", body="Answered in the thread.")
+        self.assertFalse(rt.ai_review_state([ai_review(commit="older"), reply], self.AI, HEAD)["reviewed"])
 
     def test_ai_change_request_does_not_block_t1(self):
         ai = rt.ai_review_state([ai_review(state="CHANGES_REQUESTED")], self.AI, HEAD)

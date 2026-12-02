@@ -1551,14 +1551,20 @@ def run_review(args):
 AI_REVIEW_STATES = ("APPROVED", "CHANGES_REQUESTED", "COMMENTED")
 
 
+# The body of the comment-only review the AI reviewer posts when it gives up on a commit.
+UNFINISHED_REVIEW = "AI review could not finish"
+
+
 def ai_review_state(reviews, ai_reviewers, head, same_changes=lambda commit: False):
     """The AI pass of a pull request: the last review by one of ``ai_reviewers`` that approves or asks for changes, or,
     when it has given none, its last comment-only review. Replies in review threads are comment-only reviews, so they
     never take back a verdict. The pass covers the head commit when the review was made on it, or when
     ``same_changes(commit)`` says that the pull request still changes the same lines, as after a merge of the base branch,
-    which the AI reviewer does not review again. Dismissed reviews do not count. Returns a dict with ``reviewed`` (it
+    which the AI reviewer does not review again. Dismissed reviews do not count. A comment-only review on the head that
+    starts with UNFINISHED_REVIEW means the reviewer gave up on it: when no verdict covers the head, the pass is then
+    unavailable, as with ai_unavailable, and a maintainer decides. Returns a dict with ``reviewed`` (it
     covers the head), ``state`` (the review's state, or None) and ``reason``."""
-    verdict = comment = None
+    verdict = comment = unfinished = None
     for review in reviews:
         login = ((review.get("user") or {}).get("login") or "").lower()
         if login not in ai_reviewers:
@@ -1567,11 +1573,19 @@ def ai_review_state(reviews, ai_reviewers, head, same_changes=lambda commit: Fal
             verdict = review
         elif review.get("state") == "COMMENTED":
             comment = review
+            if (review.get("body") or "").startswith(UNFINISHED_REVIEW):
+                unfinished = review
     last = verdict or comment
     if last is None:
         return {"reviewed": False, "state": None, "reason": "waiting for the AI reviewer's pass"}
     commit = last.get("commit_id")
-    if commit != head and not (commit and same_changes(commit)):
+    covers = lambda commit: commit == head or bool(commit and same_changes(commit))
+    if not covers(commit) and unfinished is not None and unfinished.get("commit_id") == head:
+        # The reviewer gave up on this head: a verdict on an earlier patch no longer applies, and a maintainer decides.
+        return {"reviewed": True, "state": None, "unavailable": True,
+                "reason": "the AI reviewer could not finish its review of this commit, so a maintainer's approval "
+                          "stands in for it"}
+    if not covers(commit):
         return {"reviewed": False, "state": last["state"],
                 "reason": "waiting for the AI reviewer's pass on the latest commit; mention the AI reviewer if it "
                           "does not come"}
