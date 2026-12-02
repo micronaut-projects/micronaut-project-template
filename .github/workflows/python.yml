@@ -29,6 +29,7 @@ jobs:
       shards: ${{ steps.detect.outputs.shards }}
       shard-count: ${{ steps.detect.outputs.shard-count }}
       graalvm-version: ${{ steps.graalvm.outputs.version }}
+      graalvm-java-version: ${{ steps.graalvm.outputs.java-version }}
     steps:
       - name: "📥 Checkout repository"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -107,8 +108,10 @@ jobs:
             echo "::error::'$version' is not a GraalVM version"
             exit 1
           fi
+          # A GraalVM line runs the JDK of its major version: GraalVM 25.6 is a JDK 25
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Running the Python tests on GraalVM $version"
+          echo "java-version=${version%%.*}" >> "$GITHUB_OUTPUT"
+          echo "Running the Python tests on GraalVM $version, JDK ${version%%.*}"
   build:
     # Modules with a single shard keep the plain job and check names
     name: ${{ needs.detect.outputs.shard-count == '1' && 'build' || format('build ({0}/{1})', matrix.shard, needs.detect.outputs.shard-count) }}
@@ -149,7 +152,7 @@ jobs:
         uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
           distribution: 'graalvm'
-          java-version: '25'
+          java-version: ${{ needs.detect.outputs.graalvm-java-version }}
           version: ${{ needs.detect.outputs.graalvm-version }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           native-image-job-reports: true
