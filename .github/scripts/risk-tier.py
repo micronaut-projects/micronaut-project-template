@@ -1590,13 +1590,13 @@ def ai_review_state(reviews, ai_reviewers, head, same_changes=lambda commit: Fal
     if last is None:
         return {"reviewed": False, "state": None, "reason": "waiting for the AI reviewer's pass"}
     commit = last.get("commit_id")
-    covers = lambda commit: commit == head or bool(commit and same_changes(commit))
-    if not covers(commit) and unfinished is not None and unfinished.get("commit_id") == head:
+    covers_head = commit == head or bool(commit and same_changes(commit))
+    if not covers_head and unfinished is not None and unfinished.get("commit_id") == head:
         # The reviewer gave up on this head: a verdict on an earlier patch no longer applies, and a maintainer decides.
         return {"reviewed": True, "state": None, "unavailable": True,
                 "reason": "the AI reviewer could not finish its review of this commit, so a maintainer's approval "
                           "stands in for it"}
-    if not covers(commit):
+    if not covers_head:
         return {"reviewed": False, "state": last["state"],
                 "reason": "waiting for the AI reviewer's pass on the latest commit; mention the AI reviewer if it "
                           "does not come"}
