@@ -1493,6 +1493,56 @@ class AiPassTest(unittest.TestCase):
             rt.review_rules({"review": {"require_ai_pass": True, "ai_reviewers": []}})
 
 
+def ai_check(conclusion="success", status="completed", run_id=500, name="AI review", slug="cliponaut"):
+    return {"id": run_id, "name": name, "status": status, "conclusion": conclusion, "app": {"slug": slug, "id": 5956191}}
+
+
+class AiAuthoredTest(unittest.TestCase):
+    AI = ["cliponaut[bot]"]
+    NAMES = ["AI review", "AI first pass"]
+
+    def test_check_conclusion_is_the_verdict(self):
+        self.assertEqual(rt.ai_check_state([ai_check()], self.AI, self.NAMES)["state"], "APPROVED")
+        failed = rt.ai_check_state([ai_check("failure")], self.AI, self.NAMES)
+        self.assertTrue(failed["blocking"])
+        self.assertFalse(rt.ai_check_state([ai_check(None, "in_progress")], self.AI, self.NAMES)["reviewed"])
+        self.assertFalse(rt.ai_check_state([], self.AI, self.NAMES)["reviewed"])
+        self.assertTrue(rt.ai_check_state([ai_check("neutral")], self.AI, self.NAMES)["unavailable"])
+        for conclusion in ("cancelled", "timed_out", "skipped", "stale"):
+            state = rt.ai_check_state([ai_check(conclusion)], self.AI, self.NAMES)
+            self.assertFalse(state["reviewed"] or state.get("blocking"), conclusion)
+
+    def test_only_the_reviewer_app_and_named_checks_count(self):
+        self.assertFalse(rt.ai_check_state([ai_check(slug="other")], self.AI, self.NAMES)["reviewed"])
+        self.assertFalse(rt.ai_check_state([ai_check(name="build")], self.AI, self.NAMES)["reviewed"])
+        newest = [ai_check("success", run_id=1), ai_check("failure", run_id=2)]
+        self.assertEqual(rt.ai_check_state(newest, self.AI, self.NAMES)["state"], "CHANGES_REQUESTED")
+
+    def test_failing_check_blocks_even_with_a_maintainer_approval(self):
+        failed = rt.ai_check_state([ai_check("failure")], self.AI, self.NAMES)
+        self.assertFalse(rt.review_verdict("T1", [], [], {"sdelamo"}, set(), failed)[0])
+        passed = rt.ai_check_state([ai_check()], self.AI, self.NAMES)
+        self.assertTrue(rt.review_verdict("T0", [], [], set(), set(), passed)[0])
+        self.assertFalse(rt.review_verdict("T1", [], [], set(), set(), passed)[0])
+        self.assertTrue(rt.review_verdict("T1", [], [], {"sdelamo"}, set(), passed)[0])
+
+    def test_t0_pull_request_by_the_reviewer_merges_after_its_check(self):
+        pull = t0_pull(author="cliponaut[bot]", user_type="Bot")
+        verdict = lambda runs, reviews=(): rt.t0_merge_verdict(pull, ["docs/a.adoc"], list(reviews), runs, [], [],
+                                                                EMPTY, lambda login: False, t0_labelled())
+        self.assertEqual(verdict(GREEN + [ai_check()])[0], "merge")
+        self.assertEqual(verdict(GREEN + [ai_check("failure")])[0], "waiting")
+        self.assertEqual(verdict(GREEN)[0], "waiting")
+        blocked = [{"user": {"login": "sdelamo", "type": "User"}, "state": "CHANGES_REQUESTED", "commit_id": HEAD}]
+        self.assertEqual(verdict(GREEN + [ai_check()], blocked)[0], "skip")
+
+    def test_other_bots_still_do_not_auto_merge(self):
+        pull = t0_pull(author="renovate[bot]", user_type="Bot")
+        state = rt.t0_merge_verdict(pull, ["docs/a.adoc"], [], GREEN + [ai_check()], [], [], EMPTY,
+                                    lambda login: True, t0_labelled())
+        self.assertEqual(state[0], "skip")
+
+
 class AutomergeTest(unittest.TestCase):
     def verdict(self, pull_request=None, paths=("docs/a.adoc",), reviews=None, runs=None, statuses=(), required=(),
                 writers=("committer", "sdelamo"), events=None):

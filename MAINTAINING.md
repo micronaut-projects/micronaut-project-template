@@ -214,7 +214,7 @@ A row that still lists several options, or is missing, counts as not declared.
   question existed leaves the `type:` labels as they are.
 * **API or behaviour change**: `yes` when public API or user-visible behaviour changes. `yes` means T2.
 
-Every pull request gets an AI first pass before human review, reported as the "AI first pass" check. The AI reviewer
+Every pull request gets an AI review before human review. The AI reviewer
 comments, requests changes, and approves pull requests it finds nothing blocking in. Its approval is enough only for
 T0 (see below); T1 and T2 still need a maintainer.
 
@@ -230,7 +230,7 @@ the labels are set, and again in `review-policy.yml` on every submitted or dismi
 * T2: one approval from a maintainer and, for each changed file that the repo's `CODEOWNERS` assigns, an approval from
   one of its owners. Repos without `CODEOWNERS` need any maintainer.
 
-Every tier also waits for the AI first pass: a review by one of `[review] ai_reviewers` on the latest commit, with
+Every tier also waits for the AI review: a review by one of `[review] ai_reviewers` on the latest commit, with
 any verdict. Its last approval or change request counts, so its replies in review threads do not take it back. A review
 of an earlier commit still counts while the pull request makes exactly the same changes, as after a clean merge of a
 base branch that did not touch the pull request's files, which the AI reviewer does not review again. If it does not
@@ -238,6 +238,11 @@ review a new push, mention it on the pull request. When the AI reviewer declines
 neutral with no review (as it does for a change too large to review), a maintainer's approval stands in for the AI pass
 in every tier, T0 included, and the pull request never merges on its own. The AI reviewer's change requests never block T1 or T2, since a person reviews those anyway. Pull requests
 by bots, which the AI reviewer skips, need no AI pass. `require_ai_pass = false` in a repo's rules turns this off.
+
+The AI reviewer cannot review the pull requests it opens itself, such as the Engineer agent's fixes. On those, its
+check run on the head commit, named in `[review] ai_checks` ("AI review"), is its verdict: success counts as its
+approval, so a T0 one needs no person and may merge on its own; failure blocks every tier until a new push passes it.
+T1 and T2 still need their maintainer or code owner.
 
 A maintainer is anyone in `[review] maintainers`, or anyone with write access to the repo. The list is in the global
 rules, and a repo's own rules can replace it. A change
@@ -269,11 +274,13 @@ the template's list counts, so a repo cannot add itself. A pull request merges, 
 
 * its only tier label is `risk-tier: T0`, added by the risk-tier check or by a maintainer other than the author, and
   it is not a draft;
-* its author has write access and is not a bot (Renovate and the files sync merge their own pull requests);
+* its author has write access and is not a bot (Renovate and the files sync merge their own pull requests), or it is
+  one of `[review] ai_reviewers`, opened by an agent;
 * it changes nothing on the fixed T2 paths, such as workflows, the build scripts or the tier rules;
 * nobody but the author has requested changes;
 * the AI reviewer's last verdict, by one of `[review] ai_reviewers`, approves its head commit, or an earlier commit
-  with exactly the same changes. A comment is not an approval, and a push after the approval waits for a new one;
+  with exactly the same changes. A comment is not an approval, and a push after the approval waits for a new one. On
+  the AI reviewer's own pull requests, its `[review] ai_checks` check run on the head commit succeeded instead;
 * `risk-tier` and `review-policy` succeeded (skipped or neutral is not enough), the checks that the branch's rulesets or
   classic protection require passed, each from the app they name, and every other check and commit status on the head
   commit passed. The checks are read again just before merging.

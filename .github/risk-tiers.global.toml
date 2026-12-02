@@ -124,6 +124,10 @@ enforce = false
 # after a clean merge of the base branch.
 ai_reviewers = ["cliponaut[bot]"]
 require_ai_pass = true
+# An AI reviewer cannot review the pull requests it opens itself. On those, the newest of its check runs with one of
+# these names on the head commit is its verdict: success approves (enough for T0, which may then merge on its own),
+# failure blocks every tier.
+ai_checks = ["AI review", "AI first pass"]
 
 [automerge]
 # T0 pull requests in these repositories merge themselves, without a person's review, once an AI reviewer of [review]
