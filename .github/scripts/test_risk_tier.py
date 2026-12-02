@@ -981,10 +981,6 @@ docs/** @micronaut-projects/docs
     def test_team_owners_accept_any_approval(self):
         self.assertTrue(rt.review_verdict("T2", ["docs/guide.adoc"], self.CODEOWNERS, {"sdelamo"}, set())[0])
 
-    def test_pick_reviewer_balances_and_rotates(self):
-        self.assertEqual(rt.pick_reviewer(["a", "b", "c"], {"a": 3, "b": 1, "c": 2}, 7), "b")
-        self.assertEqual({rt.pick_reviewer(["a", "b"], {}, n) for n in (1, 2)}, {"a", "b"})
-        self.assertIsNone(rt.pick_reviewer([], {}, 1))
 
     def test_unowned_t2_files(self):
         self.assertEqual(rt.unowned_t2_files(["inject/src/main/A.java", "router/src/main/R.java"],
@@ -1296,12 +1292,35 @@ class RunReviewTest(unittest.TestCase):
         self.assertEqual(self.run_review(FakeReviewGitHub(dict(pull), approved, ["a/src/main/A.java"]),
                                          enforce=True), 1)
 
-    def test_requests_least_loaded_maintainer_and_fails(self):
-        github = FakeReviewGitHub({"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": []},
-                                  [], ["a/src/main/A.java"],
-                                  {"alvarosanchez": 4, "dstepanov": 2, "graemerocher": 9, "yawkat": 5})
-        self.assertEqual(self.run_review(github, enforce=True), 1)
-        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"reviewers": ["dstepanov"]})])
+    def test_requests_the_team_once_the_ai_review_is_in(self):
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
+        for state in ("APPROVED", "COMMENTED"):
+            github = FakeReviewGitHub(dict(pull), [ai_review(state=state)], ["a/src/main/A.java"])
+            self.assertEqual(self.run_review(github, enforce=True), 1)
+            self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["maintainers"]})])
+
+    def test_no_request_before_the_ai_review_or_after_its_change_request(self):
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
+        for reviews in ([], [ai_review(state="CHANGES_REQUESTED")], [ai_review(commit="older")]):
+            github = FakeReviewGitHub(dict(pull), reviews, ["a/src/main/A.java"])
+            self.run_review(github, enforce=True)
+            self.assertEqual(github.posts, [], reviews)
+
+    def test_no_request_on_t0_or_when_a_team_or_owner_is_asked(self):
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
+        github = FakeReviewGitHub(dict(pull), [ai_review()], ["README.md"])
+        self.run_review(github, enforce=True, tier="T0")
+        self.assertEqual(github.posts, [])
+        github = FakeReviewGitHub(dict(pull, requested_teams=[{"slug": "maintainers"}]), [ai_review()], ["a/A.java"])
+        self.run_review(github, enforce=True)
+        self.assertEqual(github.posts, [])
+
+    def test_bot_pull_request_without_ai_review_asks_the_team(self):
+        pull = {"user": {"login": "renovate[bot]", "type": "Bot"}, "requested_reviewers": [], "requested_teams": [],
+                "head": {"sha": HEAD}}
+        github = FakeReviewGitHub(pull, [], ["build.gradle"])
+        self.run_review(github, enforce=True)
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["maintainers"]})])
 
     def test_no_request_when_someone_is_asked(self):
         github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [{"login": "yawkat"}],
@@ -1346,8 +1365,10 @@ class RunReviewTest(unittest.TestCase):
         self.assertEqual(self.run_review(FakeReviewGitHub(dict(pull), [], ["README.md"]), enforce=False, tier="T0"), 0)
 
     def test_outsider_review_does_not_stop_the_request(self):
-        github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [], "requested_teams": []},
-                                  [{"user": {"login": "someone"}, "state": "APPROVED"}], ["a/src/main/A.java"])
+        github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [], "requested_teams": [],
+                                   "head": {"sha": HEAD}},
+                                  [ai_review(), {"user": {"login": "someone"}, "state": "APPROVED"}],
+                                  ["a/src/main/A.java"])
         self.assertEqual(self.run_review(github, enforce=True), 1)
         self.assertEqual(len(github.posts), 1)
 

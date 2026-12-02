@@ -1342,7 +1342,7 @@ APPROVING_PERMISSIONS = {"admin", "maintain", "write"}
 
 
 def review_rules(rules):
-    """The [review] table: the maintainers rotation, the AI reviewers whose pass every tier needs, and whether the
+    """The [review] table: the maintainers and the team asked to review, the AI reviewers whose pass every tier needs, and whether the
     review-policy check enforces the policy."""
     review = rules.get("review", {})
     maintainers = review.get("maintainers", [])
@@ -1357,12 +1357,16 @@ def review_rules(rules):
         raise ValueError("Invalid risk tier rules: [review] require_ai_pass must be true or false")
     if review.get("require_ai_pass", False) and not ai_reviewers:
         raise ValueError("Invalid risk tier rules: [review] require_ai_pass needs ai_reviewers")
+    team = review.get("team", "")
+    if not isinstance(team, str):
+        raise ValueError("Invalid risk tier rules: [review] team must be a team slug")
     ai_checks = review.get("ai_checks", [])
     if not isinstance(ai_checks, list) or not all(isinstance(name, str) for name in ai_checks):
         raise ValueError("Invalid risk tier rules: [review] ai_checks must be a list of check names")
     return {"maintainers": [login.lower() for login in maintainers], "enforce": review.get("enforce", False),
             "ai_reviewers": [login.lower() for login in ai_reviewers],
-            "require_ai_pass": review.get("require_ai_pass", False), "ai_checks": ai_checks}
+            "require_ai_pass": review.get("require_ai_pass", False), "ai_checks": ai_checks,
+            "team": team}
 
 
 def parse_codeowners(text):
@@ -1450,17 +1454,6 @@ def review_verdict(tier, paths, codeowners, approvers, blockers, ai=None):
     return True, reasons
 
 
-def pick_reviewer(candidates, load, number):
-    """The maintainer with the fewest open review requests; ties are broken by the pull request number, so that they
-    rotate."""
-    if not candidates:
-        return None
-    candidates = sorted(candidates)
-    lowest = min(load.get(login, 0) for login in candidates)
-    tied = [login for login in candidates if load.get(login, 0) == lowest]
-    return tied[number % len(tied)]
-
-
 def unowned_t2_files(paths, rules, codeowners):
     """Changed files in the repository's own T2 areas that CODEOWNERS gives no owner, when the repository has one."""
     repository_t2 = rules["tiers"]["T2"].get("paths", [])
@@ -1478,7 +1471,7 @@ def read_codeowners(root="."):
 
 def run_review(args):
     """The review-policy check: whether the pull request has the reviews its risk tier needs, and, when the policy is
-    enforced, a review request to the maintainers rotation if nobody has been asked yet."""
+    enforced, a review request to the [review] team once the AI review is done, if nobody has been asked yet."""
     with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
         event = json.load(event_file)
     number = event["pull_request"]["number"]
@@ -1521,28 +1514,17 @@ def run_review(args):
     notes = []
     requested = [user["login"] for user in pull_request.get("requested_reviewers", [])]
     teams = [team["slug"] for team in pull_request.get("requested_teams", [])]
-    if (policy["enforce"] and args.request and tier in ("T1", "T2") and not pull_request.get("draft")
-            and not requested and not teams and not approvers and not blockers):
-        candidates = [login for login in policy["maintainers"] if login != author]
-        owner = os.environ["GITHUB_REPOSITORY"].split("/")[0]
-        load = {}
-        for login in candidates:
-            try:
-                found, _ = github.request("GET", f"{github.api_url}/search/issues?q=" + urllib.parse.quote(
-                    f"is:pr is:open review-requested:{login} org:{owner}") + "&per_page=1")
-                load[login] = found.get("total_count", 0)
-            except urllib.error.URLError as error:
-                print(f"::warning::Could not count the open review requests of {login}: {error}")
-        # A maintainer whose load could not be read is only picked when nobody else's could be.
-        counted = [login for login in candidates if login in load] or candidates
-        reviewer = pick_reviewer(counted, load, number)
-        if reviewer:
-            try:
-                github.request("POST", f"pulls/{number}/requested_reviewers", {"reviewers": [reviewer]})
-                notes.append(f"Requested a review from {reviewer}, the maintainer with the fewest open review "
-                             f"requests.")
-            except urllib.error.URLError as error:
-                print(f"::warning::Could not request a review from {reviewer}: {error}")
+    # People are asked last: once the AI reviewer has had its say on the head commit without asking for changes (or no
+    # AI review is required), and only when nobody has been asked yet. GitHub asks code owners itself; the team's own
+    # auto-assignment then picks one member, never the author.
+    ai_done = ai is None or (ai["reviewed"] and ai["state"] != "CHANGES_REQUESTED" and not ai.get("blocking"))
+    if (policy["enforce"] and args.request and policy["team"] and tier in ("T1", "T2") and not pull_request.get("draft")
+            and ai_done and not requested and not teams and not approvers and not blockers):
+        try:
+            github.request("POST", f"pulls/{number}/requested_reviewers", {"team_reviewers": [policy["team"]]})
+            notes.append(f"Requested a review from the {policy['team']} team, whose auto-assignment picks one member.")
+        except urllib.error.URLError as error:
+            print(f"::warning::Could not request a review from the {policy['team']} team: {error}")
     if codeowners and tier == "T2":
         unowned = unowned_t2_files(paths, rules, codeowners)
         if unowned:
@@ -2126,7 +2108,7 @@ def main(argv=None):
     review = sub.add_parser("review", help="check that the pull request of the current event has the reviews its tier "
                                            "needs")
     review.add_argument("--request", action="store_true",
-                        help="request a review from the maintainers rotation when nobody has been asked yet")
+                        help="request a review from the [review] team once the AI review is done and nobody has been asked")
     issue = sub.add_parser("issue", help="label the issue of the current GitHub Actions event with its type, and assign "
                                          "the lead maintainers to a safe issue from someone outside the maintainers")
     issue.add_argument("--dry-run", action="store_true", help="compute and report, without changing the issue")

@@ -249,12 +249,15 @@ reads the verdict.
 
 A maintainer is anyone in `[review] maintainers`, or anyone with write access to the repo. The list is in the global
 rules, and a repo's own rules can replace it. A change
-request from a maintainer blocks every tier until it is dismissed or followed by an approval. When no one has been asked
-to review a T1 or T2 pull request yet, the check requests the maintainer with the fewest open review requests in the
-organisation, never the author. GitHub requests code owners by itself, so a T2 pull request in a repo with `CODEOWNERS`
-goes to its owners.
+request from a maintainer blocks every tier until it is dismissed or followed by an approval. People are asked last. Once the AI
+review of the latest commit is in without a change request (on the AI reviewer's own pull requests, once its check
+passed), and nobody has been asked yet, the check requests the `[review] team` (micronaut-projects/maintainers) on T1
+and T2 pull requests. The team's GitHub auto-assignment then picks one member by load, never the author. T0 asks nobody.
+GitHub requests code owners by itself when a pull request is ready, so a T2 pull request in a repo with `CODEOWNERS`
+goes to its owners, and the team is not asked on top. On pull requests from forks the review event's token is read-only,
+so the AI reviewer requests the team there.
 
-Only T2 areas go in `CODEOWNERS`, so that the rotation spreads the rest. Its owners are people, not teams: the
+Only T2 areas go in `CODEOWNERS`, so that the team spreads the rest. Its owners are people, not teams: the
 workflow's token cannot read team membership, so any maintainer's approval covers a team's files. On a T2 pull request,
 the check notes changed files under the repo's T2 paths that `CODEOWNERS` leaves without an owner.
 
