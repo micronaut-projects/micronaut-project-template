@@ -9,3 +9,4 @@
 - org-sync.yml
 - t0-automerge.yml
 - kpi-report.yml
+- python-graalvm-version-tests.yml
