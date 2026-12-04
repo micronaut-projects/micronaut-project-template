@@ -1308,6 +1308,21 @@ class RunReviewTest(unittest.TestCase):
                                   [".github/workflows/gradle.yml"])
         self.assertEqual(self.run_review(github, enforce=True, tier="T2"), 1)
 
+    def test_skip_ai_labels_need_no_ai_review_but_still_the_tier_reviews(self):
+        def pull(*labels):
+            return {"user": {"login": "sdelamo"}, "requested_reviewers": [{"login": "x"}], "requested_teams": [],
+                    "head": {"sha": HEAD}, "labels": [{"name": "risk-tier: T1"}] + [{"name": name} for name in labels]}
+        approved = [{"user": {"login": "committer"}, "state": "APPROVED", "commit_id": HEAD}]
+        self.assertEqual(self.run_review(FakeReviewGitHub(pull("type: merge-up"), approved, ["a/src/main/A.java"]),
+                                         enforce=True), 0)
+        self.assertEqual(self.run_review(FakeReviewGitHub(pull("type: merge-up"), [], ["a/src/main/A.java"]),
+                                         enforce=True), 1)
+        self.assertEqual(self.run_review(FakeReviewGitHub(pull(), approved, ["a/src/main/A.java"]), enforce=True), 1)
+
+    def test_skip_ai_labels_must_be_labels(self):
+        with self.assertRaises(ValueError):
+            rt.review_rules({"review": {"skip_ai_labels": "type: merge-up"}})
+
     def test_skip_authors_must_be_logins(self):
         with self.assertRaises(ValueError):
             rt.review_rules({"review": {"skip_authors": "micronaut-build"}})
