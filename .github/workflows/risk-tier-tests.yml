@@ -10,8 +10,6 @@ on:
   pull_request:
     paths:
       - ".github/workflows/risk-tier-tests.yml"
-      - ".github/workflows/issue-type.yml"
-      - ".github/workflows/t0-automerge.yml"
       - ".github/workflows/kpi-report.yml"
       - ".github/scripts/risk-tier.py"
       - ".github/risk-tiers.global.toml"

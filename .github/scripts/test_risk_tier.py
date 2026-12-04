@@ -141,6 +141,54 @@ class RulesTest(unittest.TestCase):
         workflow = fresh()
         self.assertEqual(rt.apply_override(workflow, "T0", [".github/workflows/ci.yml"])["tier"], "T2")
 
+    def test_labels_of_the_configured_actor_are_our_own_only_when_recorded(self):
+        import tempfile
+        events = [{"event": "labeled", "label": {"name": "type: bug"}, "actor": {"login": "cliponaut[bot]"}},
+                  {"event": "labeled", "label": {"name": "type: docs"}, "actor": {"login": "github-actions[bot]"}},
+                  {"event": "labeled", "label": {"name": "risk-tier: T2"}, "actor": {"login": "cliponaut[bot]"}}]
+        labels = {"type: bug", "type: docs", "risk-tier: T2"}
+        environment = dict(os.environ)
+        with tempfile.TemporaryDirectory() as directory:
+            try:
+                for name in ("RISK_TIER_ACTOR", "RISK_TIER_STATE"):
+                    os.environ.pop(name, None)
+                self.assertEqual(rt.type_label_owners(events, labels), ({"type: docs"}, {"type: bug"}))
+                self.assertEqual(rt.relabelled(events, labels, rt.TIER_LABELS), "T2")
+                os.environ.update({"RISK_TIER_ACTOR": "cliponaut[bot]", "RISK_TIER_STATE": directory})
+                # The same account's AI reviewer raised the tier: nothing recorded, so it counts as a person's raise.
+                self.assertEqual(rt.relabelled(events, labels, rt.TIER_LABELS), "T2")
+                self.assertIsNone(rt.workflow_tier(events, labels))
+                rt.remember_labels({"type: bug", "risk-tier: T2"})
+                # Recorded as set by the script: its own, and labels the Actions bot set before the move still are.
+                self.assertEqual(rt.type_label_owners(events, labels), ({"type: bug", "type: docs"}, set()))
+                self.assertIsNone(rt.relabelled(events, labels, rt.TIER_LABELS))
+                self.assertEqual(rt.workflow_tier(events, labels), "T2")
+            finally:
+                os.environ.clear()
+                os.environ.update(environment)
+
+    def test_cached_answer_reads_the_state_file_before_artifacts(self):
+        import tempfile
+
+        class Fake:
+            def last_state(self, number):
+                return {"answer": "artifact"}
+        environment = dict(os.environ)
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "state.json")
+            try:
+                os.environ.pop("GITHUB_ACTIONS", None)
+                self.assertIsNone(rt.cached_answer(Fake(), 7, path))
+                self.assertIsNone(rt.cached_answer(Fake(), 7, None))
+                os.environ["GITHUB_ACTIONS"] = "true"
+                self.assertEqual(rt.cached_answer(Fake(), 7, path), {"answer": "artifact"})
+                with open(path, "w") as state_file:
+                    json.dump({"answer": "file"}, state_file)
+                self.assertEqual(rt.cached_answer(Fake(), 7, path), {"answer": "file"})
+            finally:
+                os.environ.clear()
+                os.environ.update(environment)
+
     def test_relabel_actor_and_permission(self):
         events = [{"event": "labeled", "label": {"name": "risk-tier: T0"}, "actor": {"login": "a"}},
                   {"event": "labeled", "label": {"name": "risk-tier: T0"}, "actor": {"login": "b"}}]
@@ -787,7 +835,7 @@ class IssueTest(unittest.TestCase):
         return {"number": 7, "title": title, "body": body, "author_association": association,
                 "user": {"login": "reporter", "type": "User"}, "labels": [{"name": name} for name in labels]}
 
-    def fake(self, type_answer=None, safe=None):
+    def fake(self, type_answer=None):
         calls = []
 
         def request(model, state, questions, api_key):
@@ -795,8 +843,6 @@ class IssueTest(unittest.TestCase):
             answers = {}
             if "type" in questions:
                 answers["type"] = type_answer or {"choice": "bug", "probabilities": {"bug": 0.9}}
-            if "safe" in questions:
-                answers["safe"] = {"noul": 0.95 if safe is None else safe}
             return {"model": "jev-test", "answers": answers}
         return calls, request
 
@@ -809,55 +855,42 @@ class IssueTest(unittest.TestCase):
             self.assertIn(rt.TYPE_PREFIX + name, labels)
         with self.assertRaisesRegex(ValueError, "issues.criteria"):
             rt.validate_rules(rt.merge_rules(EMPTY, {"issues": {"criteria": {"breaking": "Breaks users."}}}))
-        with self.assertRaisesRegex(ValueError, "safe_at"):
-            rt.validate_rules(rt.merge_rules(EMPTY, {"issues": {"safe_at": 2}}))
+        with self.assertRaisesRegex(ValueError, "min_probability"):
+            rt.validate_rules(rt.merge_rules(EMPTY, {"issues": {"min_probability": 2}}))
         with self.assertRaisesRegex(ValueError, "must be a table"):
             rt.validate_rules(dict(EMPTY, issues=[]))
-        with self.assertRaisesRegex(ValueError, "lead_maintainers"):
-            rt.validate_rules(rt.merge_rules(EMPTY, {"issues": {"lead_maintainers": "sdelamo"}}))
 
-    def test_external_issue_gets_type_and_safety_in_one_request(self):
-        calls, request = self.fake()
-        result = rt.classify_issue(self.issue(), [], EMPTY, "key", True, request)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(sorted(calls[0]["questions"]), ["safe", "type"])
-        self.assertEqual(calls[0]["questions"]["type"]["criteria"], EMPTY["issues"]["criteria"])
-        self.assertTrue(calls[0]["questions"]["safe"]["instructions"].endswith(rt.ISSUE_UNTRUSTED))
-        self.assertEqual(calls[0]["state"]["title"], "NPE when a record has no constructor")
-        self.assertEqual((result["type"], result["safe"]), ("type: bug", True))
-        self.assertEqual(result["wanted"], {"type: bug"})
-
-    def test_unsafe_below_the_threshold(self):
-        _, request = self.fake(safe=0.5)
-        result = rt.classify_issue(self.issue(), [], EMPTY, "key", True, request)
-        self.assertIs(result["safe"], False)
-        self.assertIn("nobody is assigned", rt.issue_summary(7, result, [], []))
-
-    def test_maintainer_issue_asks_only_the_type(self):
-        calls, request = self.fake()
-        result = rt.classify_issue(self.issue("MEMBER"), [], EMPTY, "key", False, request)
-        self.assertEqual(list(calls[0]["questions"]), ["type"])
-        self.assertIsNone(result["safe"])
+    def test_any_issue_is_asked_only_its_type(self):
+        for association in ("NONE", "MEMBER"):
+            calls, request = self.fake()
+            result = rt.classify_issue(self.issue(association), [], EMPTY, "key", request)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(list(calls[0]["questions"]), ["type"])
+            self.assertEqual(calls[0]["questions"]["type"]["criteria"], EMPTY["issues"]["criteria"])
+            self.assertTrue(calls[0]["questions"]["type"]["instructions"].endswith(rt.ISSUE_UNTRUSTED))
+            self.assertEqual(calls[0]["state"]["title"], "NPE when a record has no constructor")
+            self.assertEqual(result["type"], "type: bug")
+            self.assertEqual(result["wanted"], {"type: bug"})
+            self.assertNotIn("safe", rt.issue_summary(7, result, []).lower())
 
     def test_person_set_type_is_kept_and_nothing_asked(self):
         calls, request = self.fake()
         events = [{"event": "labeled", "label": {"name": "type: docs"}, "actor": {"login": "sdelamo"}}]
-        result = rt.classify_issue(self.issue("MEMBER", ["type: docs"]), events, EMPTY, "key", False, request)
+        result = rt.classify_issue(self.issue("MEMBER", ["type: docs"]), events, EMPTY, "key", request)
         self.assertEqual(calls, [], "no question left to ask")
         self.assertEqual((result["wanted"], result["managed"]), (set(), set()))
 
     def test_person_set_type_removes_our_own(self):
         events = [{"event": "labeled", "label": {"name": "type: bug"}, "actor": {"login": rt.WORKFLOW_ACTOR}},
                   {"event": "labeled", "label": {"name": "type: docs"}, "actor": {"login": "sdelamo"}}]
-        result = rt.classify_issue(self.issue("MEMBER", ["type: bug", "type: docs"]), events, EMPTY, "key", False,
-                                   self.fake()[1])
+        result = rt.classify_issue(self.issue("MEMBER", ["type: bug", "type: docs"]), events, EMPTY, "key", self.fake()[1])
         self.assertEqual((result["wanted"], result["managed"]), (set(), {"type: bug"}))
         self.assertIn("type: docs", result["type_reason"])
 
     def test_own_type_is_replaced_and_hidden_from_jev(self):
         calls, request = self.fake(type_answer={"choice": "regression", "probabilities": {"regression": 0.8}})
         events = [{"event": "labeled", "label": {"name": "type: bug"}, "actor": {"login": rt.WORKFLOW_ACTOR}}]
-        result = rt.classify_issue(self.issue("MEMBER", ["type: bug"]), events, EMPTY, "key", False, request)
+        result = rt.classify_issue(self.issue("MEMBER", ["type: bug"]), events, EMPTY, "key", request)
         self.assertEqual(calls[0]["state"]["labels"], [])
         self.assertEqual(result["wanted"], {"type: regression"})
         self.assertEqual(result["managed"], {"type: bug", "type: regression"})
@@ -865,31 +898,19 @@ class IssueTest(unittest.TestCase):
     def test_unsure_type_removes_our_label(self):
         _, request = self.fake(type_answer={"choice": "bug", "probabilities": {"bug": 0.4}})
         events = [{"event": "labeled", "label": {"name": "type: bug"}, "actor": {"login": rt.WORKFLOW_ACTOR}}]
-        result = rt.classify_issue(self.issue("OWNER", ["type: bug"]), events, EMPTY, "key", False, request)
+        result = rt.classify_issue(self.issue("OWNER", ["type: bug"]), events, EMPTY, "key", request)
         self.assertIsNone(result["type"])
         self.assertEqual((result["wanted"], result["managed"]), (set(), {"type: bug"}))
 
     def test_missing_key_fails_instead_of_guessing(self):
         with self.assertRaisesRegex(RuntimeError, "TYPESAFE_API_KEY"):
-            rt.classify_issue(self.issue(), [], EMPTY, "", True, self.fake()[1])
+            rt.classify_issue(self.issue(), [], EMPTY, "", self.fake()[1])
 
     def test_only_title_or_body_edits_count(self):
         self.assertTrue(rt.issue_edit_changes_input({"action": "opened"}))
         self.assertTrue(rt.issue_edit_changes_input({"action": "edited", "changes": {"body": {"from": "x"}}}))
         self.assertFalse(rt.issue_edit_changes_input({"action": "edited", "changes": {"milestone": {}}}))
 
-    def test_external_means_not_owner_member_or_collaborator(self):
-        for association in ("OWNER", "MEMBER", "COLLABORATOR"):
-            self.assertFalse(rt.is_external({"author_association": association}))
-        for association in ("CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "NONE", None):
-            self.assertTrue(rt.is_external({"author_association": association}))
-
-    def test_lead_maintainers_from_rules_then_codeowners(self):
-        codeowners = rt.parse_codeowners("* @sdelamo @micronaut-projects/core @GraemeRocher\ndocs/ @alvarosanchez\n")
-        self.assertEqual(rt.lead_maintainers(EMPTY, codeowners), ["sdelamo", "graemerocher"])
-        repo = rt.merge_rules(EMPTY, {"issues": {"lead_maintainers": ["@yawkat"]}})
-        self.assertEqual(rt.lead_maintainers(repo, codeowners), ["yawkat"])
-        self.assertEqual(rt.lead_maintainers(EMPTY, []), [])
 
 
 class ReviewPolicyTest(unittest.TestCase):
@@ -903,15 +924,13 @@ docs/** @micronaut-projects/docs
 
     def test_global_review_rules(self):
         policy = rt.review_rules(EMPTY)
-        self.assertEqual(len(policy["maintainers"]), 5)
+        self.assertNotIn("maintainers", policy)
         self.assertFalse(policy["enforce"])
         self.assertTrue(rt.review_rules(rt.merge_rules(EMPTY, {"review": {"enforce": True}}))["enforce"])
 
     def test_invalid_review_rules(self):
         with self.assertRaises(ValueError):
             rt.review_rules({"review": {"enforce": "yes"}})
-        with self.assertRaises(ValueError):
-            rt.review_rules({"review": {"maintainers": "sdelamo"}})
 
     def test_last_matching_codeowners_pattern_wins(self):
         self.assertEqual(rt.owners_of("inject/src/main/java/A.java", self.CODEOWNERS), ["graemerocher", "dstepanov"])
@@ -1011,7 +1030,7 @@ class FakeIssueGitHub:
 
 
 class RunIssueTest(unittest.TestCase):
-    def run_issue(self, event, safe=0.95, codeowners="* @sdelamo @graemerocher\n"):
+    def run_issue(self, event, codeowners="* @sdelamo @graemerocher\n"):
         import tempfile
         github = FakeIssueGitHub()
         sent = []
@@ -1019,8 +1038,6 @@ class RunIssueTest(unittest.TestCase):
         def request(model, state, questions, api_key, *args):
             sent.append(questions)
             answers = {"type": {"choice": "bug", "probabilities": {"bug": 0.9}}} if "type" in questions else {}
-            if "safe" in questions:
-                answers["safe"] = {"noul": safe}
             return {"answers": answers}
 
         with tempfile.TemporaryDirectory() as directory:
@@ -1052,26 +1069,14 @@ class RunIssueTest(unittest.TestCase):
                                             "author_association": association,
                                             "user": {"login": "reporter", "type": "User"}}, **extra}
 
-    def test_safe_external_issue_is_labelled_and_assigned(self):
-        github, sent = self.run_issue(self.opened("NONE"))
-        self.assertEqual(sorted(sent[0]), ["safe", "type"])
-        self.assertEqual(github.added, ["type: bug"])
-        self.assertEqual(github.posts, [("POST", "issues/9/assignees", {"assignees": ["sdelamo", "graemerocher"]})])
-
-    def test_unsafe_external_issue_is_not_assigned(self):
-        github, _ = self.run_issue(self.opened("NONE"), safe=0.2)
-        self.assertEqual(github.added, ["type: bug"])
-        self.assertEqual(github.posts, [])
-
-    def test_maintainer_issue_is_only_labelled(self):
-        github, sent = self.run_issue(self.opened("MEMBER"))
-        self.assertEqual(list(sent[0]), ["type"])
-        self.assertEqual(github.posts, [])
-
-    def test_external_edit_does_not_check_safety_again(self):
-        github, sent = self.run_issue(self.opened("NONE", "edited", changes={"title": {"from": "x"}}))
-        self.assertEqual(list(sent[0]), ["type"])
-        self.assertEqual(github.posts, [])
+    def test_external_issue_is_only_labelled_and_nobody_assigned(self):
+        # Even with a `*` owner in CODEOWNERS, nobody is assigned: people triage outside issues as before.
+        for event in (self.opened("NONE"), self.opened("MEMBER"),
+                      self.opened("NONE", "edited", changes={"title": {"from": "x"}})):
+            github, sent = self.run_issue(event)
+            self.assertEqual(list(sent[0]), ["type"])
+            self.assertEqual(github.added, ["type: bug"])
+            self.assertEqual(github.posts, [])
 
     def test_bots_and_unchanged_edits_are_skipped(self):
         bot = self.opened("NONE")
@@ -1232,15 +1237,25 @@ class RunBackfillTest(unittest.TestCase):
 
 
 class FakeReviewGitHub:
-    def __init__(self, pull_request, reviews, files, load=None):
+    def __init__(self, pull_request, reviews, files, load=None, checks=None, statuses=None, commit_pulls=None):
         self.pull_request, self.reviews, self.files, self.load = pull_request, reviews, files, load or {}
+        self.checks, self.statuses, self.commit_pulls = checks or [], statuses or [], commit_pulls or []
         self.api_url = "https://api.github.com"
+        self.repository = "micronaut-projects/x"
         self.posts = []
+        self.gets = []
 
     def request(self, method, path, data=None):
         if method == "POST":
             self.posts.append((path, data))
             return {}, ""
+        self.gets.append(path)
+        if "/check-runs" in path:
+            return {"check_runs": self.checks, "total_count": len(self.checks)}, ""
+        if path.endswith("/status") or "/status?" in path:
+            return {"statuses": self.statuses, "total_count": len(self.statuses)}, ""
+        if path.endswith("/pulls") or path.startswith("pulls?"):
+            return self.commit_pulls, ""
         if "search/issues" in path:
             login = path.split("review-requested%3A", 1)[1].split("%20", 1)[0]
             return {"total_count": self.load.get(login, 0)}, ""
@@ -1424,10 +1439,128 @@ class RunReviewTest(unittest.TestCase):
         self.assertEqual(self.run_review(github, enforce=True), 1)
         self.assertEqual(len(github.posts), 1)
 
+    def test_approval_counts_by_write_access_alone(self):
+        # Nobody's approval counts by name: someone who lost write access no longer approves.
+        pull = {"user": {"login": "x"}, "requested_reviewers": [{"login": "y"}], "requested_teams": [],
+                "head": {"sha": HEAD}}
+        github = FakeReviewGitHub(pull, [ai_review(), {"user": {"login": "graemerocher"}, "state": "APPROVED"}],
+                                  ["a/src/main/A.java"])
+        self.assertEqual(self.run_review(github, enforce=True), 1)
+
     def test_reader_approval_does_not_count(self):
         github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [], "requested_teams": []},
                                   [{"user": {"login": "someone"}, "state": "APPROVED"}], ["a/src/main/A.java"])
         self.assertEqual(self.run_review(github, enforce=True, request=False), 1)
+
+    def test_no_request_until_every_check_passed(self):
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
+        running = [check("Java CI passed", status="in_progress"), check("review-policy", conclusion="failure")]
+        failed = [check("Java CI passed"), check("SonarCloud Code Analysis", conclusion="failure", app=SONAR)]
+        for checks, statuses in ((running, []), (failed, []), ([], [{"context": "license/cla", "state": "pending"}])):
+            github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"], checks=checks,
+                                      statuses=statuses)
+            self.assertEqual(self.run_review(github, enforce=True), 1)
+            self.assertEqual(github.posts, [], checks or statuses)
+        # The review-policy check itself fails until the reviews are in, so it never holds the request back.
+        github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"],
+                                  checks=[check("Java CI passed"), check("review-policy", conclusion="failure"),
+                                          check("SonarCloud Code Analysis", app=SONAR)],
+                                  statuses=[{"context": "license/cla", "state": "success"}])
+        self.run_review(github, enforce=True)
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["reviewers"]})])
+
+    def test_t2_asks_the_owners_from_the_rules_not_the_team(self):
+        owners = ('[[review.owners]]\npaths = ["a/src/main/**"]\nowners = ["graemerocher", "@dstepanov"]\n'
+                  '[[review.owners]]\npaths = ["b/src/main/**"]\nowners = ["sdelamo"]\n')
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
+        github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java", "b/src/main/B.java", "c/C.java"])
+        self.assertEqual(self.run_review(github, enforce=True, tier="T2", extra_rules=owners), 1)
+        # The author owns b alone, so only a's owners are asked.
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers",
+                                         {"reviewers": ["dstepanov", "graemerocher"]})])
+        # One of them asked already: nobody else is asked, and the check still needs an owner's approval.
+        github = FakeReviewGitHub(dict(pull, requested_reviewers=[{"login": "dstepanov"}]), [ai_review()],
+                                  ["a/src/main/A.java"])
+        self.assertEqual(self.run_review(github, enforce=True, tier="T2", extra_rules=owners), 1)
+        self.assertEqual(github.posts, [])
+        # A maintainer who is not an owner approved: the owners are still asked, and still needed.
+        approved = [ai_review(), {"user": {"login": "committer"}, "state": "APPROVED", "commit_id": HEAD}]
+        github = FakeReviewGitHub(dict(pull), approved, ["a/src/main/A.java"])
+        self.assertEqual(self.run_review(github, enforce=True, tier="T2", extra_rules=owners), 1)
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers",
+                                         {"reviewers": ["dstepanov", "graemerocher"]})])
+        # T2 files without owners go to the team.
+        github = FakeReviewGitHub(dict(pull), [ai_review()], ["c/src/main/C.java"])
+        self.run_review(github, enforce=True, tier="T2", extra_rules=owners)
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["reviewers"]})])
+
+    def test_owner_who_reviewed_or_author_alone_is_not_asked_again(self):
+        owners = ('[[review.owners]]\npaths = ["a/src/main/**"]\nowners = ["graemerocher", "dstepanov"]\n'
+                  '[[review.owners]]\npaths = ["b/src/main/**"]\nowners = ["sdelamo"]\n')
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
+        # GitHub drops a reviewer from the requests once they comment: that still counts as asked.
+        commented = [ai_review(), {"user": {"login": "dstepanov"}, "state": "COMMENTED", "commit_id": HEAD}]
+        github = FakeReviewGitHub(dict(pull), commented, ["a/src/main/A.java"])
+        github.permission = lambda login: "write"
+        self.assertEqual(self.run_review(github, enforce=True, tier="T2", extra_rules=owners), 1)
+        self.assertEqual(github.posts, [])
+        # Files the author owns alone go to the team, and any maintainer's approval covers them.
+        github = FakeReviewGitHub(dict(pull), [ai_review()], ["b/src/main/B.java"])
+        self.run_review(github, enforce=True, tier="T2", extra_rules=owners)
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["reviewers"]})])
+        approved = [ai_review(), {"user": {"login": "committer"}, "state": "APPROVED", "commit_id": HEAD}]
+        github = FakeReviewGitHub(dict(pull), approved, ["b/src/main/B.java"])
+        self.assertEqual(self.run_review(github, enforce=True, tier="T2", extra_rules=owners), 0)
+
+    def test_branch_waits_for_sonar_and_required_checks_to_report(self):
+        repo = {"full_name": "micronaut-projects/x"}
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [],
+                "head": {"sha": HEAD, "repo": repo}, "base": {"ref": "5.0.x", "repo": repo}}
+        github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"], checks=[check("Java CI passed")])
+        self.run_review(github, enforce=True)
+        self.assertEqual(github.posts, [])
+        github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"],
+                                  checks=[check("Java CI passed"), check("SonarCloud Code Analysis", app=SONAR)])
+        self.run_review(github, enforce=True)
+        self.assertEqual(len(github.posts), 1)
+        # A fork gets no Sonar analysis on its own, so it does not wait for it.
+        fork = dict(pull, head={"sha": HEAD, "repo": {"full_name": "someone/x"}})
+        github = FakeReviewGitHub(fork, [ai_review()], ["a/src/main/A.java"], checks=[check("Java CI passed")])
+        self.run_review(github, enforce=True)
+        self.assertEqual(len(github.posts), 1)
+        # A check the branch requires waits until it reports, such as the CLA.
+        github = FakeReviewGitHub(dict(fork), [ai_review()], ["a/src/main/A.java"], checks=[check("Java CI passed")])
+        github.paginate = lambda path: ([{"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "license/cla"}, {"context": "review-policy"}]}}]
+            if path.startswith("rules/") else github.reviews)
+        self.run_review(github, enforce=True)
+        self.assertEqual(github.posts, [])
+
+    def test_rule_owners_replace_codeowners(self):
+        policy = rt.review_rules({"review": {"owners": [{"paths": ["a/**"], "owners": ["x"]}]}})
+        self.assertEqual(rt.owner_entries(policy, [("*", ["y"])]), [("a/**", ["x"])])
+        self.assertEqual(rt.owner_entries(rt.review_rules({}), [("*", ["y"])]), [("*", ["y"])])
+        for owners in ([{"paths": "a/**", "owners": ["x"]}], [{"paths": ["a/**"], "owners": ["org/team"]}],
+                       [{"paths": [], "owners": ["x"]}], [{"paths": ["a/**"]}], [{"paths": ["a/**"], "owners": ["@"]}],
+                       "x"):
+            with self.assertRaises(ValueError, msg=owners):
+                rt.review_rules({"review": {"owners": owners}})
+
+    def test_result_file_carries_the_check_conclusion(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "result.json")
+            os.environ["RISK_TIER_RESULT"] = path
+            try:
+                github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [], "requested_teams": []},
+                                          [], ["a/src/main/A.java"])
+                self.assertEqual(self.run_review(github, enforce=True, request=False), 1)
+                with open(path) as result_file:
+                    result = json.load(result_file)
+            finally:
+                os.environ.pop("RISK_TIER_RESULT", None)
+        self.assertEqual((result["conclusion"], result["title"]), ("failure", "Review policy not met yet"))
+        self.assertIn("Risk tier: T1", result["summary"])
 
     def test_not_enforced_reports_only(self):
         github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [], "requested_teams": []},
@@ -1437,6 +1570,11 @@ class RunReviewTest(unittest.TestCase):
 
 
 HEAD = "abc123"
+SONAR = 198288
+
+
+def check(name, status="completed", conclusion="success", app=15368):
+    return {"id": len(name), "name": name, "status": status, "conclusion": conclusion, "app": {"id": app}}
 
 
 def t0_pull(labels=("risk-tier: T0",), author="committer", draft=False, user_type="User"):
@@ -1457,7 +1595,7 @@ def passed(*names, app=rt.GITHUB_ACTIONS_APP_ID):
             for index, name in enumerate(names)]
 
 
-GREEN = passed("risk-tier", "review-policy", "build (25)")
+GREEN = passed("risk-tier", "review-policy", app=rt.CLIPONAUT_APP_ID) + passed("build (25)")
 
 
 class SameChangesTest(unittest.TestCase):
@@ -1673,8 +1811,10 @@ class AutomergeTest(unittest.TestCase):
                          "waiting")
         self.assertEqual(self.verdict(runs=GREEN + passed("Java CI passed"),
                                       required=[("Java CI passed", rt.GITHUB_ACTIONS_APP_ID)])[0], "merge")
-        self.assertEqual(self.verdict(runs=passed("risk-tier", "build (25)") + passed("review-policy", app=999))[0],
-                         "waiting")
+        self.assertEqual(self.verdict(runs=passed("risk-tier", app=rt.CLIPONAUT_APP_ID) + passed("build (25)")
+                                      + passed("review-policy", app=999))[0], "waiting")
+        # The policy checks come from the Cliponaut app now: an Actions job of the same name does not count.
+        self.assertEqual(self.verdict(runs=passed("risk-tier", "review-policy", "build (25)"))[0], "waiting")
         self.assertEqual(self.verdict(statuses=[{"context": "license/cla", "state": "success"}],
                                       required=[("license/cla", None)])[0], "merge")
 
@@ -1770,7 +1910,7 @@ class AutomergeTest(unittest.TestCase):
     def test_required_and_tier_checks_must_have_run(self):
         self.assertEqual(self.verdict(required=[("Java CI passed", None)]),
                          ("waiting", "Java CI passed not reported yet"))
-        self.assertEqual(self.verdict(runs=passed("risk-tier", "build (25)")),
+        self.assertEqual(self.verdict(runs=passed("risk-tier", app=rt.CLIPONAUT_APP_ID) + passed("build (25)")),
                          ("waiting", "review-policy not reported yet"))
 
 
@@ -1830,12 +1970,12 @@ class FakeAutomergeGitHub:
 
 
 class RunAutomergeTest(unittest.TestCase):
-    def run_automerge(self, github, dry_run=False):
+    def run_automerge(self, github, dry_run=False, extra=()):
         original, rt.GitHub = rt.GitHub, lambda *args: github
         environment = dict(os.environ)
         os.environ.pop("GITHUB_STEP_SUMMARY", None)
         try:
-            args = ["--rules", _GLOBAL, "automerge"] + (["--dry-run"] if dry_run else [])
+            args = ["--rules", _GLOBAL, "automerge"] + (["--dry-run"] if dry_run else []) + list(extra)
             return rt.main(args)
         finally:
             rt.GitHub = original
@@ -1848,6 +1988,18 @@ class RunAutomergeTest(unittest.TestCase):
         self.assertEqual(self.run_automerge(github), 0)
         self.assertEqual(len(github.merges), len(EMPTY["automerge"]["repositories"]))
         self.assertEqual(github.merges[0], ("pulls/7/merge", {"sha": HEAD, "merge_method": "squash"}))
+
+    def test_one_pull_request_of_one_listed_repository(self):
+        pull = dict(t0_pull(), state="open")
+        github = FakeAutomergeGitHub([pull], [ai_review()], GREEN + passed("Java CI passed"))
+        self.assertEqual(self.run_automerge(github, extra=["--repository", "micronaut-core", "--number", "7"]), 0)
+        self.assertEqual(github.merges, [("pulls/7/merge", {"sha": HEAD, "merge_method": "squash"})])
+        github = FakeAutomergeGitHub([pull], [ai_review()], GREEN + passed("Java CI passed"))
+        self.assertEqual(self.run_automerge(github, extra=["--repository", "micronaut-views", "--number", "7"]), 0)
+        self.assertEqual(github.merges, [])
+        github = FakeAutomergeGitHub([dict(pull, state="closed")], [ai_review()], GREEN + passed("Java CI passed"))
+        self.assertEqual(self.run_automerge(github, extra=["--repository", "micronaut-core", "--number", "7"]), 0)
+        self.assertEqual(github.merges, [])
 
     def test_classic_required_check_must_run(self):
         github = FakeAutomergeGitHub([t0_pull()], [ai_review()], GREEN)
