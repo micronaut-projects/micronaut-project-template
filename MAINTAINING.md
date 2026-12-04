@@ -390,8 +390,8 @@ not start with `micronaut-`. The files propagated are:
 * Checkstyle's `config/checkstyle/checkstyle.xml` and `config/checkstyle/suppressions.xml`.
 
 The sync opens an "Update common files" pull request in each repo. Every hour, `sync-automerge.yml` in the template repo
-squash-merges each one that targets the default branch and whose checks passed, whatever its risk tier: the required
-checks when the branch has any, all checks otherwise. Pull requests with failing checks, or that a branch rule refuses
+squash-merges each one whose checks passed, whatever its risk tier and whichever branch it targets (the default branch
+or a maintenance branch): the required checks when the branch has any, all checks otherwise. Pull requests with failing checks, or that a branch rule refuses
 (for example one requiring an approving review that micronaut-build cannot bypass), stay open for a maintainer, and the
 run's summary lists them.
 
