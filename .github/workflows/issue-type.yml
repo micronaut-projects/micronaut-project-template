@@ -9,15 +9,11 @@ name: Issue type
 # micronaut-project-template's default branch on every run, and the repository's own optional .github/risk-tiers.toml.
 # A type: label someone else set is kept, and Jev is not asked; the workflow only replaces type: labels it added.
 #
-# For an issue opened by someone who is not a maintainer, the same Jev request asks whether the issue is safe for the
-# agents to work on. A safe issue is assigned to the repository's lead maintainers ([issues] lead_maintainers, else the
-# owners of * in CODEOWNERS), who add status: acknowledged when the agents may start. An unsafe one is left for people.
-#
 # Jev's API key is the TYPESAFE_API_KEY organisation secret. Jev receives the issue title, description and labels.
 # The workflow never runs anything from the issue: it checks out the default branch for the script and rules only.
 #
 # Run it by hand (workflow_dispatch) to set the type of open issues that have no type: label, newest first, at most
-# `limit` per run. It asks Jev the type only: no safety check, and nobody is assigned. It is a dry run unless unticked.
+# `limit` per run. It is a dry run unless unticked.
 on:
   issues:
     types: [opened, edited]
@@ -60,9 +56,6 @@ jobs:
           sparse-checkout: |
             .github/scripts/risk-tier.py
             .github/risk-tiers.toml
-            .github/CODEOWNERS
-            CODEOWNERS
-            docs/CODEOWNERS
           sparse-checkout-cone-mode: false
       - name: "📥 Fetch the global rules from the template"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

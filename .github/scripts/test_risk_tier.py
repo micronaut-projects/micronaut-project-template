@@ -787,7 +787,7 @@ class IssueTest(unittest.TestCase):
         return {"number": 7, "title": title, "body": body, "author_association": association,
                 "user": {"login": "reporter", "type": "User"}, "labels": [{"name": name} for name in labels]}
 
-    def fake(self, type_answer=None, safe=None):
+    def fake(self, type_answer=None):
         calls = []
 
         def request(model, state, questions, api_key):
@@ -795,8 +795,6 @@ class IssueTest(unittest.TestCase):
             answers = {}
             if "type" in questions:
                 answers["type"] = type_answer or {"choice": "bug", "probabilities": {"bug": 0.9}}
-            if "safe" in questions:
-                answers["safe"] = {"noul": 0.95 if safe is None else safe}
             return {"model": "jev-test", "answers": answers}
         return calls, request
 
@@ -809,55 +807,42 @@ class IssueTest(unittest.TestCase):
             self.assertIn(rt.TYPE_PREFIX + name, labels)
         with self.assertRaisesRegex(ValueError, "issues.criteria"):
             rt.validate_rules(rt.merge_rules(EMPTY, {"issues": {"criteria": {"breaking": "Breaks users."}}}))
-        with self.assertRaisesRegex(ValueError, "safe_at"):
-            rt.validate_rules(rt.merge_rules(EMPTY, {"issues": {"safe_at": 2}}))
+        with self.assertRaisesRegex(ValueError, "min_probability"):
+            rt.validate_rules(rt.merge_rules(EMPTY, {"issues": {"min_probability": 2}}))
         with self.assertRaisesRegex(ValueError, "must be a table"):
             rt.validate_rules(dict(EMPTY, issues=[]))
-        with self.assertRaisesRegex(ValueError, "lead_maintainers"):
-            rt.validate_rules(rt.merge_rules(EMPTY, {"issues": {"lead_maintainers": "sdelamo"}}))
 
-    def test_external_issue_gets_type_and_safety_in_one_request(self):
-        calls, request = self.fake()
-        result = rt.classify_issue(self.issue(), [], EMPTY, "key", True, request)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(sorted(calls[0]["questions"]), ["safe", "type"])
-        self.assertEqual(calls[0]["questions"]["type"]["criteria"], EMPTY["issues"]["criteria"])
-        self.assertTrue(calls[0]["questions"]["safe"]["instructions"].endswith(rt.ISSUE_UNTRUSTED))
-        self.assertEqual(calls[0]["state"]["title"], "NPE when a record has no constructor")
-        self.assertEqual((result["type"], result["safe"]), ("type: bug", True))
-        self.assertEqual(result["wanted"], {"type: bug"})
-
-    def test_unsafe_below_the_threshold(self):
-        _, request = self.fake(safe=0.5)
-        result = rt.classify_issue(self.issue(), [], EMPTY, "key", True, request)
-        self.assertIs(result["safe"], False)
-        self.assertIn("nobody is assigned", rt.issue_summary(7, result, [], []))
-
-    def test_maintainer_issue_asks_only_the_type(self):
-        calls, request = self.fake()
-        result = rt.classify_issue(self.issue("MEMBER"), [], EMPTY, "key", False, request)
-        self.assertEqual(list(calls[0]["questions"]), ["type"])
-        self.assertIsNone(result["safe"])
+    def test_any_issue_is_asked_only_its_type(self):
+        for association in ("NONE", "MEMBER"):
+            calls, request = self.fake()
+            result = rt.classify_issue(self.issue(association), [], EMPTY, "key", request)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(list(calls[0]["questions"]), ["type"])
+            self.assertEqual(calls[0]["questions"]["type"]["criteria"], EMPTY["issues"]["criteria"])
+            self.assertTrue(calls[0]["questions"]["type"]["instructions"].endswith(rt.ISSUE_UNTRUSTED))
+            self.assertEqual(calls[0]["state"]["title"], "NPE when a record has no constructor")
+            self.assertEqual(result["type"], "type: bug")
+            self.assertEqual(result["wanted"], {"type: bug"})
+            self.assertNotIn("safe", rt.issue_summary(7, result, []).lower())
 
     def test_person_set_type_is_kept_and_nothing_asked(self):
         calls, request = self.fake()
         events = [{"event": "labeled", "label": {"name": "type: docs"}, "actor": {"login": "sdelamo"}}]
-        result = rt.classify_issue(self.issue("MEMBER", ["type: docs"]), events, EMPTY, "key", False, request)
+        result = rt.classify_issue(self.issue("MEMBER", ["type: docs"]), events, EMPTY, "key", request)
         self.assertEqual(calls, [], "no question left to ask")
         self.assertEqual((result["wanted"], result["managed"]), (set(), set()))
 
     def test_person_set_type_removes_our_own(self):
         events = [{"event": "labeled", "label": {"name": "type: bug"}, "actor": {"login": rt.WORKFLOW_ACTOR}},
                   {"event": "labeled", "label": {"name": "type: docs"}, "actor": {"login": "sdelamo"}}]
-        result = rt.classify_issue(self.issue("MEMBER", ["type: bug", "type: docs"]), events, EMPTY, "key", False,
-                                   self.fake()[1])
+        result = rt.classify_issue(self.issue("MEMBER", ["type: bug", "type: docs"]), events, EMPTY, "key", self.fake()[1])
         self.assertEqual((result["wanted"], result["managed"]), (set(), {"type: bug"}))
         self.assertIn("type: docs", result["type_reason"])
 
     def test_own_type_is_replaced_and_hidden_from_jev(self):
         calls, request = self.fake(type_answer={"choice": "regression", "probabilities": {"regression": 0.8}})
         events = [{"event": "labeled", "label": {"name": "type: bug"}, "actor": {"login": rt.WORKFLOW_ACTOR}}]
-        result = rt.classify_issue(self.issue("MEMBER", ["type: bug"]), events, EMPTY, "key", False, request)
+        result = rt.classify_issue(self.issue("MEMBER", ["type: bug"]), events, EMPTY, "key", request)
         self.assertEqual(calls[0]["state"]["labels"], [])
         self.assertEqual(result["wanted"], {"type: regression"})
         self.assertEqual(result["managed"], {"type: bug", "type: regression"})
@@ -865,31 +850,19 @@ class IssueTest(unittest.TestCase):
     def test_unsure_type_removes_our_label(self):
         _, request = self.fake(type_answer={"choice": "bug", "probabilities": {"bug": 0.4}})
         events = [{"event": "labeled", "label": {"name": "type: bug"}, "actor": {"login": rt.WORKFLOW_ACTOR}}]
-        result = rt.classify_issue(self.issue("OWNER", ["type: bug"]), events, EMPTY, "key", False, request)
+        result = rt.classify_issue(self.issue("OWNER", ["type: bug"]), events, EMPTY, "key", request)
         self.assertIsNone(result["type"])
         self.assertEqual((result["wanted"], result["managed"]), (set(), {"type: bug"}))
 
     def test_missing_key_fails_instead_of_guessing(self):
         with self.assertRaisesRegex(RuntimeError, "TYPESAFE_API_KEY"):
-            rt.classify_issue(self.issue(), [], EMPTY, "", True, self.fake()[1])
+            rt.classify_issue(self.issue(), [], EMPTY, "", self.fake()[1])
 
     def test_only_title_or_body_edits_count(self):
         self.assertTrue(rt.issue_edit_changes_input({"action": "opened"}))
         self.assertTrue(rt.issue_edit_changes_input({"action": "edited", "changes": {"body": {"from": "x"}}}))
         self.assertFalse(rt.issue_edit_changes_input({"action": "edited", "changes": {"milestone": {}}}))
 
-    def test_external_means_not_owner_member_or_collaborator(self):
-        for association in ("OWNER", "MEMBER", "COLLABORATOR"):
-            self.assertFalse(rt.is_external({"author_association": association}))
-        for association in ("CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "NONE", None):
-            self.assertTrue(rt.is_external({"author_association": association}))
-
-    def test_lead_maintainers_from_rules_then_codeowners(self):
-        codeowners = rt.parse_codeowners("* @sdelamo @micronaut-projects/core @GraemeRocher\ndocs/ @alvarosanchez\n")
-        self.assertEqual(rt.lead_maintainers(EMPTY, codeowners), ["sdelamo", "graemerocher"])
-        repo = rt.merge_rules(EMPTY, {"issues": {"lead_maintainers": ["@yawkat"]}})
-        self.assertEqual(rt.lead_maintainers(repo, codeowners), ["yawkat"])
-        self.assertEqual(rt.lead_maintainers(EMPTY, []), [])
 
 
 class ReviewPolicyTest(unittest.TestCase):
@@ -1009,7 +982,7 @@ class FakeIssueGitHub:
 
 
 class RunIssueTest(unittest.TestCase):
-    def run_issue(self, event, safe=0.95, codeowners="* @sdelamo @graemerocher\n"):
+    def run_issue(self, event, codeowners="* @sdelamo @graemerocher\n"):
         import tempfile
         github = FakeIssueGitHub()
         sent = []
@@ -1017,8 +990,6 @@ class RunIssueTest(unittest.TestCase):
         def request(model, state, questions, api_key, *args):
             sent.append(questions)
             answers = {"type": {"choice": "bug", "probabilities": {"bug": 0.9}}} if "type" in questions else {}
-            if "safe" in questions:
-                answers["safe"] = {"noul": safe}
             return {"answers": answers}
 
         with tempfile.TemporaryDirectory() as directory:
@@ -1050,26 +1021,14 @@ class RunIssueTest(unittest.TestCase):
                                             "author_association": association,
                                             "user": {"login": "reporter", "type": "User"}}, **extra}
 
-    def test_safe_external_issue_is_labelled_and_assigned(self):
-        github, sent = self.run_issue(self.opened("NONE"))
-        self.assertEqual(sorted(sent[0]), ["safe", "type"])
-        self.assertEqual(github.added, ["type: bug"])
-        self.assertEqual(github.posts, [("POST", "issues/9/assignees", {"assignees": ["sdelamo", "graemerocher"]})])
-
-    def test_unsafe_external_issue_is_not_assigned(self):
-        github, _ = self.run_issue(self.opened("NONE"), safe=0.2)
-        self.assertEqual(github.added, ["type: bug"])
-        self.assertEqual(github.posts, [])
-
-    def test_maintainer_issue_is_only_labelled(self):
-        github, sent = self.run_issue(self.opened("MEMBER"))
-        self.assertEqual(list(sent[0]), ["type"])
-        self.assertEqual(github.posts, [])
-
-    def test_external_edit_does_not_check_safety_again(self):
-        github, sent = self.run_issue(self.opened("NONE", "edited", changes={"title": {"from": "x"}}))
-        self.assertEqual(list(sent[0]), ["type"])
-        self.assertEqual(github.posts, [])
+    def test_external_issue_is_only_labelled_and_nobody_assigned(self):
+        # Even with a `*` owner in CODEOWNERS, nobody is assigned: people triage outside issues as before.
+        for event in (self.opened("NONE"), self.opened("MEMBER"),
+                      self.opened("NONE", "edited", changes={"title": {"from": "x"}})):
+            github, sent = self.run_issue(event)
+            self.assertEqual(list(sent[0]), ["type"])
+            self.assertEqual(github.added, ["type: bug"])
+            self.assertEqual(github.posts, [])
 
     def test_bots_and_unchanged_edits_are_skipped(self):
         bot = self.opened("NONE")

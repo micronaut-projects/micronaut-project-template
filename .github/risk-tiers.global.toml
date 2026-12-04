@@ -93,14 +93,6 @@ task = "Build logic, CI, tests or repository maintenance that changes nothing us
 # It skips bots, issues whose type: label a person set, and edits that leave the title and description as they were.
 # Jev's choice is labelled only when its probability reaches this; an unsure answer leaves no type: label.
 min_probability = 0.6
-# For an issue opened by someone who is not a maintainer (owner, organisation member or collaborator), the same request
-# asks whether the issue is safe for the agents to work on. At or above this probability the workflow assigns the lead
-# maintainers, who decide with status: acknowledged whether the agents start. Below it nobody is assigned, and the
-# issue is triaged by people as before.
-safe_at = 0.7
-# The lead maintainers assigned to safe external issues. Empty means the owners of `*` in CODEOWNERS; teams are skipped.
-# A repository lists its own in its .github/risk-tiers.toml.
-lead_maintainers = []
 
 [issues.criteria]
 bug = "Reports behaviour that is wrong: a crash, an error, a wrong result, or something that does not work as documented."
