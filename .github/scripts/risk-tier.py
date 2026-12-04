@@ -1342,7 +1342,7 @@ def review_rules(rules):
 def owner_entries(policy, codeowners):
     """The (pattern, owners) pairs that give T2 files their owners: [[review.owners]] when the repository has any, else
     its CODEOWNERS. As in CODEOWNERS, the last matching pattern wins. Owners in [[review.owners]] are only asked by
-    request-reviewers.yml, once a pull request is ready for them; GitHub asks CODEOWNERS owners as soon as it opens."""
+    the review-policy check, once a pull request is ready for them; GitHub asks CODEOWNERS owners as soon as it opens."""
     return policy["owners"] or codeowners
 
 
@@ -1618,54 +1618,6 @@ def run_review(args):
     if not passed and review_rules(rules)["enforce"]:
         print(f"::error title=Review policy not met::{'; '.join(reasons)}")
         return 1
-    return 0
-
-
-def event_pull_requests(github, event):
-    """The open pull requests whose head is the commit a workflow_run, check_suite or status event reports on, as
-    numbers. Events from forks carry no pull requests, so they are looked up by commit, then by head branch."""
-    run = event.get("workflow_run") or event.get("check_suite")
-    if run:
-        sha = run.get("head_sha")
-        numbers = [pull["number"] for pull in run.get("pull_requests") or []]
-        owner = ((run.get("head_repository") or {}).get("owner") or {}).get("login")
-        branch = run.get("head_branch")
-    else:
-        sha, numbers, owner, branch = event.get("sha"), [], None, None
-    if not sha:
-        return []
-    if not numbers:
-        answer, _ = github.request("GET", f"commits/{sha}/pulls")
-        numbers = [pull["number"] for pull in answer or [] if pull.get("state") == "open"]
-    if not numbers and owner and branch:
-        head = urllib.parse.quote(f"{owner}:{branch}", safe="")
-        answer, _ = github.request("GET", f"pulls?state=open&head={head}")
-        numbers = [pull["number"] for pull in answer or []]
-    found = []
-    for number in sorted(set(numbers)):
-        pull_request, _ = github.request("GET", f"pulls/{number}")
-        if pull_request.get("state") == "open" and (pull_request.get("head") or {}).get("sha") == sha:
-            found.append(number)
-    return found
-
-
-def run_request(args):
-    """Asks for the reviews of the pull requests whose checks just finished (a workflow_run, check_suite or status
-    event), once each is ready for people. It runs on the default branch with a token that may write, forks
-    included, and never fails: the review-policy check reports the verdict."""
-    with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
-        event = json.load(event_file)
-    github = GitHub(os.environ.get("GITHUB_TOKEN"), os.environ["GITHUB_REPOSITORY"],
-                    os.environ.get("GITHUB_API_URL", "https://api.github.com"))
-    rules = load_rules(args.rules, args.repository_rules)
-    if not review_rules(rules)["enforce"]:
-        print("The review policy is not enforced in this repository (`[review] enforce`), so nobody is asked.")
-        return 0
-    numbers = event_pull_requests(github, event)
-    if not numbers:
-        print("No open pull request has this commit as its head.")
-    for number in numbers:
-        write_summary(review_pull_request(github, rules, number, True, summary=False)[2])
     return 0
 
 
@@ -2243,8 +2195,6 @@ def main(argv=None):
     review.add_argument("--request", action="store_true",
                         help="ask for the reviews the tier needs (the T2 owners, else the [review] team) once every "
                              "check has passed and the AI review is done")
-    sub.add_parser("request", help="ask for the reviews of the pull requests whose checks just finished (a workflow_run, "
-                                   "check_suite or status event), once each is ready for people")
     issue = sub.add_parser("issue", help="label the issue of the current GitHub Actions event with its type")
     issue.add_argument("--dry-run", action="store_true", help="compute and report, without changing the issue")
     backfill = sub.add_parser("backfill", help="label the type of open issues that have no type: label, newest first")
@@ -2265,7 +2215,7 @@ def main(argv=None):
     kpi2.add_argument("--output", help="write each pull request's result to this JSON file")
     kpi2.add_argument("--no-jev", action="store_true", help="count the pull requests to classify, without asking Jev")
     args = parser.parse_args(argv)
-    return {"event": run_event, "replay": run_replay, "review": run_review, "request": run_request,
+    return {"event": run_event, "replay": run_replay, "review": run_review,
             "issue": run_issue,
             "backfill": run_backfill, "automerge": run_automerge, "kpi2": run_kpi2}[args.command](args)
 

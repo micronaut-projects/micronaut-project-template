@@ -244,12 +244,13 @@ A maintainer is anyone with write access to the repo, as GitHub reports it; when
 not count. A change
 request from a maintainer blocks every tier until it is dismissed or followed by an approval.
 
-People are asked last, so that nobody is notified about a pull request that is not ready for them. `request-reviewers.yml`
-asks once every check on the head commit has passed (CI, Sonar's quality gate and the CLA included; the
+People are asked last, so that nobody is notified about a pull request that is not ready for them. The review-policy
+check asks once every check on the head commit has passed (CI, Sonar's quality gate and the CLA included; the
 `review-policy` check aside), the checks the branch requires have reported, and, on pull requests from branches of the
-repo, the checks in `[review] wait_for_checks` (Sonar, which reports after CI) have too, and the AI review of that commit is in without a change request (on the AI reviewer's own
-pull requests, once its check passed). It runs when a workflow, another app's check suite or a commit status finishes,
-on the default branch, so its token may request reviews on pull requests from forks too. T0 asks nobody. On a T2 pull
+repo, the checks in `[review] wait_for_checks` (Sonar, which reports after CI) have too, and the AI review of that
+commit is in without a change request (on the AI reviewer's own pull requests, once its check passed). The check runs
+on pull request events and reviews, so a pull request whose last check passes after those is asked on its next event.
+T0 asks nobody. On a T2 pull
 request whose changed files have owners, it asks every owner of each file group that has not approved yet, unless one
 of them has been asked or has reviewed already; the author is never asked, and files the author owns alone need any
 maintainer. Otherwise, when no maintainer has been asked or has reviewed, it

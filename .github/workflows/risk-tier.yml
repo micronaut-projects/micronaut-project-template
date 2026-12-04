@@ -101,8 +101,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Reads reviews.
-      pull-requests: read
+      # Reads reviews, and requests reviews once the pull request is ready for people.
+      pull-requests: write
       # Reads the AI reviewer's check run on its own pull requests.
       checks: read
     steps:
@@ -131,4 +131,4 @@ jobs:
       - name: "👀 Check the reviews the tier needs"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 .github/scripts/risk-tier.py --rules .risk-tier-template/.github/risk-tiers.global.toml review
+        run: python3 .github/scripts/risk-tier.py --rules .risk-tier-template/.github/risk-tiers.global.toml review --request
