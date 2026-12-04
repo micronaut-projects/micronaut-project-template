@@ -36,6 +36,12 @@ changed is not sent again. Without a cached answer, a label change, a reopen, or
 description as they were keeps the tier this workflow labelled last time. After a push, the script waits
 ``debounce_seconds`` before asking Jev, and a newer push cancels the wait.
 
+Outside GitHub Actions, as when the Cliponaut app runs it from webhooks, three environment variables replace what
+Actions provides: ``RISK_TIER_STATE`` names a directory whose ``state.json`` keeps Jev's last answer between runs,
+``RISK_TIER_ACTOR`` the login whose labels count as the script's own (labels the Actions bot set still count), and
+``RISK_TIER_RESULT`` a file the subcommand writes its result to, as JSON with a check run ``conclusion``, ``title``
+and ``summary``.
+
 Some facts always make a pull request T2, whatever Jev answers: a changed file that matches a T2 path, a T2 label such
 as ``type: breaking``, or "API or behaviour change: yes" in the pull request body. The other path rules only give Jev a
 hint per file, and ``replay --rules-only`` uses them alone, to compare.
@@ -99,6 +105,27 @@ TYPE_PREFIX = "type: "
 UNSET_TYPES = {"breaking"}
 # The login GITHUB_TOKEN acts as. Labels added by anyone else are reclassifications the script keeps.
 WORKFLOW_ACTOR = "github-actions[bot]"
+
+
+def own_actors():
+    """The logins whose labels count as this script's own: the GitHub Actions bot, and RISK_TIER_ACTOR when another
+    account runs the script, such as the Cliponaut app (cliponaut[bot]). Labels the Actions bot set before the move
+    still count as the script's."""
+    return {WORKFLOW_ACTOR, os.environ.get("RISK_TIER_ACTOR", WORKFLOW_ACTOR).strip().lower()}
+
+
+def report(text, conclusion="success", title=None):
+    """Prints a subcommand's summary, adds it to the Actions step summary, and, when RISK_TIER_RESULT names a file,
+    writes it there as JSON with its check run conclusion (success, failure or neutral) and title, for a caller that
+    reports the result as a check run itself, such as the Cliponaut app."""
+    print(text)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
+            summary_file.write(text + "\n")
+    if os.environ.get("RISK_TIER_RESULT"):
+        with open(os.environ["RISK_TIER_RESULT"], "w", encoding="utf-8") as result_file:
+            json.dump({"conclusion": conclusion, "title": title or text.splitlines()[0].lstrip("# "),
+                       "summary": text}, result_file)
 
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
 JEV_MAX_BODY = 6000
@@ -722,14 +749,14 @@ def input_unchanged(event, rules):
     return action in UNCHANGED_INPUT_ACTIONS
 
 
-def workflow_tier(events, labels, workflow_actor=WORKFLOW_ACTOR):
+def workflow_tier(events, labels, workflow_actors=None):
     """The tier label this workflow itself put on the pull request and that is still there, or None."""
     added = {}
     for event in events:
         if event.get("event") == "labeled" and event.get("label"):
             added[event["label"]["name"]] = (event.get("actor") or {}).get("login")
     for tier, name in TIER_LABELS.items():
-        if name in labels and added.get(name) == workflow_actor:
+        if name in labels and added.get(name) in (workflow_actors or own_actors()):
             return tier
     return None
 
@@ -758,7 +785,7 @@ def apply_override(result, tier_override, paths, may_lower=True):
     return result
 
 
-def relabel_actor(events, labels, name, workflow_actor=WORKFLOW_ACTOR):
+def relabel_actor(events, labels, name, workflow_actors=None):
     """Who last added the label ``name``, or None."""
     actor = None
     for event in events:
@@ -767,7 +794,7 @@ def relabel_actor(events, labels, name, workflow_actor=WORKFLOW_ACTOR):
     return actor if name in labels else None
 
 
-def relabelled(events, labels, family, workflow_actor=WORKFLOW_ACTOR):
+def relabelled(events, labels, family, workflow_actors=None):
     """Returns the key of the label of ``family`` that someone other than this workflow put on the pull request, or None.
 
     ``family`` maps keys to label names, like TIER_LABELS. ``events`` are the issue events of the pull request, oldest
@@ -779,11 +806,12 @@ def relabelled(events, labels, family, workflow_actor=WORKFLOW_ACTOR):
         if event.get("event") == "labeled" and event.get("label"):
             added[event["label"]["name"]] = (index, (event.get("actor") or {}).get("login"))
     candidates = [(added[name][0], key) for key, name in family.items()
-                  if name in labels and name in added and added[name][1] not in (None, workflow_actor)]
+                  if name in labels and name in added and added[name][1] is not None
+                  and added[name][1] not in (workflow_actors or own_actors())]
     return max(candidates)[1] if candidates else None
 
 
-def type_label_owners(events, labels, workflow_actor=WORKFLOW_ACTOR):
+def type_label_owners(events, labels, workflow_actors=None):
     """Splits the pull request's type: labels into the ones this workflow added and the ones anyone else added. The
     last ``labeled`` event of a label tells who added it; a label with no such event counts as someone else's."""
     added = {}
@@ -791,7 +819,7 @@ def type_label_owners(events, labels, workflow_actor=WORKFLOW_ACTOR):
         if event.get("event") == "labeled" and event.get("label"):
             added[event["label"]["name"]] = (event.get("actor") or {}).get("login")
     present = {name for name in labels if name.startswith(TYPE_PREFIX)}
-    ours = {name for name in present if added.get(name) == workflow_actor}
+    ours = {name for name in present if added.get(name) in (workflow_actors or own_actors())}
     return ours, present - ours
 
 
@@ -1027,6 +1055,23 @@ def summary(result, warnings):
     return "\n".join(lines)
 
 
+def cached_answer(github, number, state_path):
+    """Jev's last answer for a pull request, or None. A state file that whoever runs the script keeps outside Actions,
+    such as the Cliponaut app, comes first; in Actions, the artifact of an earlier run. Reading it is only a saving:
+    when it fails, Jev is asked again."""
+    if not state_path:
+        return None
+    try:
+        if os.path.isfile(state_path):
+            with open(state_path, encoding="utf-8") as state_file:
+                return json.load(state_file)
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            return github.last_state(number)
+    except (OSError, urllib.error.URLError, zipfile.BadZipFile, KeyError, ValueError) as error:
+        print(f"::warning::Could not read Jev's last answer, so Jev is asked again: {error}")
+    return None
+
+
 def run_event(args):
     with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
         event = json.load(event_file)
@@ -1042,12 +1087,7 @@ def run_event(args):
     # pull_request_target. Reading it is only a saving: when it fails, Jev is asked again.
     state_dir = os.environ.get("RISK_TIER_STATE")
     state_path = os.path.join(state_dir, "state.json") if state_dir else None
-    cache = None
-    if state_path:
-        try:
-            cache = github.last_state(number)
-        except (urllib.error.URLError, zipfile.BadZipFile, KeyError, ValueError) as error:
-            print(f"::warning::Could not read Jev's last answer, so Jev is asked again: {error}")
+    cache = cached_answer(github, number, state_path)
     # A burst of pushes costs one call: the workflow cancels this run when another push arrives during the wait.
     wait = rules["jev"].get("debounce_seconds", 0) if event.get("action") == "synchronize" and not args.dry_run else 0
     files = github.changed_files(number)
@@ -1081,13 +1121,10 @@ def run_event(args):
     warnings = [] if args.dry_run else sync_labels(github, number, labels, wanted, managed)
 
     text = summary(result, warnings)
-    print(text)
-    if os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
-            summary_file.write(text + "\n")
-    failed = False
-    if result["declared_too_low"]:
-        failed = True
+    failed = bool(result["declared_too_low"])
+    report(text, "failure" if failed else "success",
+           "Declared risk tier too low" if failed else f"Risk tier {result['tier']}")
+    if failed:
         print(f"::error title=Declared risk tier too low::The pull request declares {result['declaration']['risk_tier']}"
               f", but it is classified {result['tier']}. Update the Risk tier in the review declaration.")
     return 1 if failed else 0
@@ -1194,11 +1231,7 @@ def run_issue(args):
     warnings = []
     if not args.dry_run:
         warnings = sync_labels(github, number, labels, result["wanted"], result["managed"])
-    text = issue_summary(number, result, warnings)
-    print(text)
-    if os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
-            summary_file.write(text + "\n")
+    report(issue_summary(number, result, warnings), title=result["type"] or "No type: label set")
     return 0
 
 
@@ -1278,10 +1311,7 @@ def run_backfill(args):
     lines[1:1] = ["Types: " + (", ".join(f"{name} {count}" for name, count in sorted(counts.items())) or "none"),
                   "", f"Next run: --after {last[0]},{last[1]}" if last is not None else "No more untyped open issues.", ""]
     text = "\n".join(lines)
-    print(text)
-    if os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
-            summary_file.write(text + "\n")
+    report(text, title="Issue types backfilled")
     return 0
 
 
@@ -1492,7 +1522,7 @@ def review_requests(policy, tier, author, paths, codeowners, approvers, asked, t
     return [], None
 
 
-def review_pull_request(github, rules, number, request, summary=True):
+def review_pull_request(github, rules, number, request):
     """The review-policy check of one pull request: whether it has the reviews its risk tier needs, and, when the
     policy is enforced and ``request`` is set, review requests once it is ready for people. Returns (passed, reasons,
     report)."""
@@ -1589,20 +1619,13 @@ def review_pull_request(github, rules, number, request, summary=True):
             notes.append(f"{len(unowned)} changed file(s) in this repository's T2 areas have no owner in "
                          f"{codeowners_file}, such as `{unowned[0]}`. Add them to it, or narrow the T2 paths.")
 
-    lines = [f"## Review policy{f' of #{number}' if not summary else ''}: {'met' if passed else 'not met yet'}", "",
+    lines = [f"## Review policy: {'met' if passed else 'not met yet'}", "",
              f"Risk tier: {tier or 'not labelled yet'}. " + "; ".join(reasons) + ".", ""]
     if not policy["enforce"]:
         lines += ["The policy is not enforced in this repository yet (`[review] enforce`), so this check passes "
                   "either way.", ""]
     lines += [f"> [!NOTE]\n> {note}\n" for note in notes]
     return passed, reasons, "\n".join(lines)
-
-
-def write_summary(text):
-    print(text)
-    if os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
-            summary_file.write(text + "\n")
 
 
 def run_review(args):
@@ -1614,8 +1637,10 @@ def run_review(args):
                     os.environ.get("GITHUB_API_URL", "https://api.github.com"))
     rules = load_rules(args.rules, args.repository_rules)
     passed, reasons, text = review_pull_request(github, rules, event["pull_request"]["number"], args.request)
-    write_summary(text)
-    if not passed and review_rules(rules)["enforce"]:
+    enforced = review_rules(rules)["enforce"]
+    report(text, "failure" if not passed and enforced else "success",
+           "Review policy " + ("met" if passed else "not met yet"))
+    if not passed and enforced:
         print(f"::error title=Review policy not met::{'; '.join(reasons)}")
         return 1
     return 0
@@ -1798,7 +1823,7 @@ def t0_merge_verdict(pull_request, paths, reviews, check_runs, statuses, require
     user = pull_request.get("user") or {}
     author = (user.get("login") or "").lower()
     labelled_by = (relabel_actor(events, labels, TIER_LABELS["T0"]) or "").lower()
-    if labelled_by != WORKFLOW_ACTOR and (not labelled_by or labelled_by == author or not may_approve(labelled_by)):
+    if labelled_by not in own_actors() and (not labelled_by or labelled_by == author or not may_approve(labelled_by)):
         return "skip", f"labelled T0 by {labelled_by or 'nobody known'}, not by the risk-tier check or another maintainer"
     ai_reviewers = review_rules(rules)["ai_reviewers"]
     own = author in ai_reviewers
@@ -1955,10 +1980,7 @@ def run_automerge(args):
     if not rows:
         lines.append("| none | no open T0 pull requests |")
     text = "\n".join(lines)
-    print(text)
-    if os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
-            summary_file.write(text + "\n")
+    report(text, "failure" if failed else "success", "T0 automerge")
     return failed
 
 

@@ -141,6 +141,47 @@ class RulesTest(unittest.TestCase):
         workflow = fresh()
         self.assertEqual(rt.apply_override(workflow, "T0", [".github/workflows/ci.yml"])["tier"], "T2")
 
+    def test_labels_of_the_configured_actor_are_our_own(self):
+        events = [{"event": "labeled", "label": {"name": "type: bug"}, "actor": {"login": "cliponaut[bot]"}},
+                  {"event": "labeled", "label": {"name": "type: docs"}, "actor": {"login": "github-actions[bot]"}},
+                  {"event": "labeled", "label": {"name": "risk-tier: T1"}, "actor": {"login": "cliponaut[bot]"}}]
+        labels = {"type: bug", "type: docs", "risk-tier: T1"}
+        environment = dict(os.environ)
+        try:
+            os.environ.pop("RISK_TIER_ACTOR", None)
+            self.assertEqual(rt.type_label_owners(events, labels), ({"type: docs"}, {"type: bug"}))
+            self.assertEqual(rt.relabelled(events, labels, rt.TIER_LABELS), "T1")
+            os.environ["RISK_TIER_ACTOR"] = "cliponaut[bot]"
+            # Labels the Actions bot set before the move still count as ours.
+            self.assertEqual(rt.type_label_owners(events, labels), ({"type: bug", "type: docs"}, set()))
+            self.assertIsNone(rt.relabelled(events, labels, rt.TIER_LABELS))
+            self.assertEqual(rt.workflow_tier(events, labels), "T1")
+        finally:
+            os.environ.clear()
+            os.environ.update(environment)
+
+    def test_cached_answer_reads_the_state_file_before_artifacts(self):
+        import tempfile
+
+        class Fake:
+            def last_state(self, number):
+                return {"answer": "artifact"}
+        environment = dict(os.environ)
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "state.json")
+            try:
+                os.environ.pop("GITHUB_ACTIONS", None)
+                self.assertIsNone(rt.cached_answer(Fake(), 7, path))
+                self.assertIsNone(rt.cached_answer(Fake(), 7, None))
+                os.environ["GITHUB_ACTIONS"] = "true"
+                self.assertEqual(rt.cached_answer(Fake(), 7, path), {"answer": "artifact"})
+                with open(path, "w") as state_file:
+                    json.dump({"answer": "file"}, state_file)
+                self.assertEqual(rt.cached_answer(Fake(), 7, path), {"answer": "file"})
+            finally:
+                os.environ.clear()
+                os.environ.update(environment)
+
     def test_relabel_actor_and_permission(self):
         events = [{"event": "labeled", "label": {"name": "risk-tier: T0"}, "actor": {"login": "a"}},
                   {"event": "labeled", "label": {"name": "risk-tier: T0"}, "actor": {"login": "b"}}]
@@ -1497,6 +1538,22 @@ class RunReviewTest(unittest.TestCase):
                        "x"):
             with self.assertRaises(ValueError, msg=owners):
                 rt.review_rules({"review": {"owners": owners}})
+
+    def test_result_file_carries_the_check_conclusion(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "result.json")
+            os.environ["RISK_TIER_RESULT"] = path
+            try:
+                github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [], "requested_teams": []},
+                                          [], ["a/src/main/A.java"])
+                self.assertEqual(self.run_review(github, enforce=True, request=False), 1)
+                with open(path) as result_file:
+                    result = json.load(result_file)
+            finally:
+                os.environ.pop("RISK_TIER_RESULT", None)
+        self.assertEqual((result["conclusion"], result["title"]), ("failure", "Review policy not met yet"))
+        self.assertIn("Risk tier: T1", result["summary"])
 
     def test_not_enforced_reports_only(self):
         github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [], "requested_teams": []},
