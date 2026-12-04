@@ -72,7 +72,7 @@ The ``kpi2`` command measures KPI 2: of the merged pull requests the AI reviewer
 found a correctness defect after the AI pass, as Jev judges their comments against the AI reviewer's. kpi-report.yml
 in the template runs it every week.
 
-The ``automerge`` command, run on a schedule by t0-automerge.yml in the template, merges the open T0 pull requests of
+The ``automerge`` command, run by the Cliponaut app when a pull request's checks finish, merges the open T0 pull requests of
 the ``[automerge] repositories`` once an AI reviewer approved their head commit and every check passed (see
 t0_merge_verdict).
 
@@ -184,9 +184,11 @@ MERGE_METHODS = ("merge", "squash", "rebase")
 PASSING_CONCLUSIONS = {"success", "neutral", "skipped"}
 # The GitHub Actions app, which reports the jobs of workflows.
 GITHUB_ACTIONS_APP_ID = 15368
+# The Cliponaut app, which runs this script from webhooks and reports the risk-tier and review-policy checks.
+CLIPONAUT_APP_ID = 5956191
 # The checks a T0 pull request must have passed on its head commit, whatever the branch rules require, with the app
 # that must report them.
-AUTOMERGE_CHECKS = (("risk-tier", GITHUB_ACTIONS_APP_ID), ("review-policy", GITHUB_ACTIONS_APP_ID))
+AUTOMERGE_CHECKS = (("risk-tier", CLIPONAUT_APP_ID), ("review-policy", CLIPONAUT_APP_ID))
 # Repository permissions that may relabel a pull request to a lower tier. Anyone who can label may raise it.
 LOWERING_PERMISSIONS = {"admin", "maintain", "write"}
 
@@ -1953,10 +1955,22 @@ def run_automerge(args):
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com")
     rows, failed = [], 0
-    for name in config["repositories"]:
+    if bool(args.repository) != bool(args.number):
+        raise SystemExit("--repository and --number go together")
+    repositories = config["repositories"]
+    if args.repository:
+        # One pull request, as the Cliponaut app asks when its checks finish. Only listed repositories still count.
+        repositories = [name for name in repositories if name == args.repository]
+        if not repositories:
+            rows.append((f"{args.repository}#{args.number}", "skipped: the repository is not in [automerge]"))
+    for name in repositories:
         github = GitHub(token, f"{args.owner}/{name}", api_url)
         try:
-            pulls = github.paginate("pulls?state=open")
+            if args.number:
+                pull_request, _ = github.request("GET", f"pulls/{args.number}")
+                pulls = [pull_request] if pull_request.get("state") == "open" else []
+            else:
+                pulls = github.paginate("pulls?state=open")
         except urllib.error.URLError as error:
             rows.append((name, f"could not list pull requests: {error}"))
             failed = 1
@@ -2263,6 +2277,9 @@ def main(argv=None):
                                                  "reviewer approved and whose checks passed")
     automerge.add_argument("--owner", default="micronaut-projects", help="organisation, default micronaut-projects")
     automerge.add_argument("--dry-run", action="store_true", help="report what would merge, without merging")
+    automerge.add_argument("--repository", help="only this repository (its name), with --number")
+    automerge.add_argument("--number", type=int, help="only this pull request of --repository, such as when its "
+                                                      "checks just finished")
     kpi2 = sub.add_parser("kpi2", help="KPI 2: the share of merged pull requests where people found a correctness "
                                        "defect after the AI pass")
     kpi2.add_argument("--since", required=True, help="first merge date, YYYY-MM-DD")

@@ -1595,7 +1595,7 @@ def passed(*names, app=rt.GITHUB_ACTIONS_APP_ID):
             for index, name in enumerate(names)]
 
 
-GREEN = passed("risk-tier", "review-policy", "build (25)")
+GREEN = passed("risk-tier", "review-policy", app=rt.CLIPONAUT_APP_ID) + passed("build (25)")
 
 
 class SameChangesTest(unittest.TestCase):
@@ -1811,8 +1811,10 @@ class AutomergeTest(unittest.TestCase):
                          "waiting")
         self.assertEqual(self.verdict(runs=GREEN + passed("Java CI passed"),
                                       required=[("Java CI passed", rt.GITHUB_ACTIONS_APP_ID)])[0], "merge")
-        self.assertEqual(self.verdict(runs=passed("risk-tier", "build (25)") + passed("review-policy", app=999))[0],
-                         "waiting")
+        self.assertEqual(self.verdict(runs=passed("risk-tier", app=rt.CLIPONAUT_APP_ID) + passed("build (25)")
+                                      + passed("review-policy", app=999))[0], "waiting")
+        # The policy checks come from the Cliponaut app now: an Actions job of the same name does not count.
+        self.assertEqual(self.verdict(runs=passed("risk-tier", "review-policy", "build (25)"))[0], "waiting")
         self.assertEqual(self.verdict(statuses=[{"context": "license/cla", "state": "success"}],
                                       required=[("license/cla", None)])[0], "merge")
 
@@ -1908,7 +1910,7 @@ class AutomergeTest(unittest.TestCase):
     def test_required_and_tier_checks_must_have_run(self):
         self.assertEqual(self.verdict(required=[("Java CI passed", None)]),
                          ("waiting", "Java CI passed not reported yet"))
-        self.assertEqual(self.verdict(runs=passed("risk-tier", "build (25)")),
+        self.assertEqual(self.verdict(runs=passed("risk-tier", app=rt.CLIPONAUT_APP_ID) + passed("build (25)")),
                          ("waiting", "review-policy not reported yet"))
 
 
@@ -1968,12 +1970,12 @@ class FakeAutomergeGitHub:
 
 
 class RunAutomergeTest(unittest.TestCase):
-    def run_automerge(self, github, dry_run=False):
+    def run_automerge(self, github, dry_run=False, extra=()):
         original, rt.GitHub = rt.GitHub, lambda *args: github
         environment = dict(os.environ)
         os.environ.pop("GITHUB_STEP_SUMMARY", None)
         try:
-            args = ["--rules", _GLOBAL, "automerge"] + (["--dry-run"] if dry_run else [])
+            args = ["--rules", _GLOBAL, "automerge"] + (["--dry-run"] if dry_run else []) + list(extra)
             return rt.main(args)
         finally:
             rt.GitHub = original
@@ -1986,6 +1988,18 @@ class RunAutomergeTest(unittest.TestCase):
         self.assertEqual(self.run_automerge(github), 0)
         self.assertEqual(len(github.merges), len(EMPTY["automerge"]["repositories"]))
         self.assertEqual(github.merges[0], ("pulls/7/merge", {"sha": HEAD, "merge_method": "squash"}))
+
+    def test_one_pull_request_of_one_listed_repository(self):
+        pull = dict(t0_pull(), state="open")
+        github = FakeAutomergeGitHub([pull], [ai_review()], GREEN + passed("Java CI passed"))
+        self.assertEqual(self.run_automerge(github, extra=["--repository", "micronaut-core", "--number", "7"]), 0)
+        self.assertEqual(github.merges, [("pulls/7/merge", {"sha": HEAD, "merge_method": "squash"})])
+        github = FakeAutomergeGitHub([pull], [ai_review()], GREEN + passed("Java CI passed"))
+        self.assertEqual(self.run_automerge(github, extra=["--repository", "micronaut-views", "--number", "7"]), 0)
+        self.assertEqual(github.merges, [])
+        github = FakeAutomergeGitHub([dict(pull, state="closed")], [ai_review()], GREEN + passed("Java CI passed"))
+        self.assertEqual(self.run_automerge(github, extra=["--repository", "micronaut-core", "--number", "7"]), 0)
+        self.assertEqual(github.merges, [])
 
     def test_classic_required_check_must_run(self):
         github = FakeAutomergeGitHub([t0_pull()], [ai_review()], GREEN)
