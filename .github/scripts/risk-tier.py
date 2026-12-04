@@ -38,7 +38,9 @@ description as they were keeps the tier this workflow labelled last time. After 
 
 Outside GitHub Actions, as when the Cliponaut app runs it from webhooks, three environment variables replace what
 Actions provides: ``RISK_TIER_STATE`` names a directory whose ``state.json`` keeps Jev's last answer between runs,
-``RISK_TIER_ACTOR`` the login whose labels count as the script's own (labels the Actions bot set still count), and
+``RISK_TIER_ACTOR`` the login the script labels as (its labels count as the script's own only as recorded in the
+state directory's ``labels.json``, so that the same account's other labels count as a person's; labels the Actions
+bot set still count), and
 ``RISK_TIER_RESULT`` a file the subcommand writes its result to, as JSON with a check run ``conclusion``, ``title``
 and ``summary``.
 
@@ -107,11 +109,40 @@ UNSET_TYPES = {"breaking"}
 WORKFLOW_ACTOR = "github-actions[bot]"
 
 
-def own_actors():
-    """The logins whose labels count as this script's own: the GitHub Actions bot, and RISK_TIER_ACTOR when another
-    account runs the script, such as the Cliponaut app (cliponaut[bot]). Labels the Actions bot set before the move
-    still count as the script's."""
-    return {WORKFLOW_ACTOR, os.environ.get("RISK_TIER_ACTOR", WORKFLOW_ACTOR).strip().lower()}
+def own_label(login, name):
+    """Whether a label that ``login`` added is this script's own. The GitHub Actions bot's labels always are, so that
+    labels set before a move stay the script's. RISK_TIER_ACTOR names the account that runs the script elsewhere, such
+    as the Cliponaut app (cliponaut[bot]); since that account also labels for other reasons, such as its AI reviewer
+    raising a tier, its labels count only when the script recorded setting them (see remember_labels)."""
+    if login == WORKFLOW_ACTOR:
+        return True
+    actor = os.environ.get("RISK_TIER_ACTOR", "").strip().lower()
+    return bool(actor) and login == actor and name in remembered_labels()
+
+
+def labels_path():
+    state_dir = os.environ.get("RISK_TIER_STATE")
+    return os.path.join(state_dir, "labels.json") if state_dir else None
+
+
+def remembered_labels():
+    """The labels this script last set on the pull request or issue, from RISK_TIER_STATE/labels.json, or none."""
+    path = labels_path()
+    try:
+        with open(path, encoding="utf-8") as labels_file:
+            return set(json.load(labels_file))
+    except (TypeError, OSError, ValueError):
+        return set()
+
+
+def remember_labels(names):
+    """Records the labels this script set, outside Actions, so that own_label tells them from the same account's
+    other labels."""
+    path = labels_path()
+    if path and os.environ.get("RISK_TIER_ACTOR"):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as labels_file:
+            json.dump(sorted(names), labels_file)
 
 
 def report(text, conclusion="success", title=None):
@@ -749,14 +780,14 @@ def input_unchanged(event, rules):
     return action in UNCHANGED_INPUT_ACTIONS
 
 
-def workflow_tier(events, labels, workflow_actors=None):
+def workflow_tier(events, labels):
     """The tier label this workflow itself put on the pull request and that is still there, or None."""
     added = {}
     for event in events:
         if event.get("event") == "labeled" and event.get("label"):
             added[event["label"]["name"]] = (event.get("actor") or {}).get("login")
     for tier, name in TIER_LABELS.items():
-        if name in labels and added.get(name) in (workflow_actors or own_actors()):
+        if name in labels and own_label(added.get(name), name):
             return tier
     return None
 
@@ -785,7 +816,7 @@ def apply_override(result, tier_override, paths, may_lower=True):
     return result
 
 
-def relabel_actor(events, labels, name, workflow_actors=None):
+def relabel_actor(events, labels, name):
     """Who last added the label ``name``, or None."""
     actor = None
     for event in events:
@@ -794,7 +825,7 @@ def relabel_actor(events, labels, name, workflow_actors=None):
     return actor if name in labels else None
 
 
-def relabelled(events, labels, family, workflow_actors=None):
+def relabelled(events, labels, family):
     """Returns the key of the label of ``family`` that someone other than this workflow put on the pull request, or None.
 
     ``family`` maps keys to label names, like TIER_LABELS. ``events`` are the issue events of the pull request, oldest
@@ -807,11 +838,11 @@ def relabelled(events, labels, family, workflow_actors=None):
             added[event["label"]["name"]] = (index, (event.get("actor") or {}).get("login"))
     candidates = [(added[name][0], key) for key, name in family.items()
                   if name in labels and name in added and added[name][1] is not None
-                  and added[name][1] not in (workflow_actors or own_actors())]
+                  and not own_label(added[name][1], name)]
     return max(candidates)[1] if candidates else None
 
 
-def type_label_owners(events, labels, workflow_actors=None):
+def type_label_owners(events, labels):
     """Splits the pull request's type: labels into the ones this workflow added and the ones anyone else added. The
     last ``labeled`` event of a label tells who added it; a label with no such event counts as someone else's."""
     added = {}
@@ -819,7 +850,7 @@ def type_label_owners(events, labels, workflow_actors=None):
         if event.get("event") == "labeled" and event.get("label"):
             added[event["label"]["name"]] = (event.get("actor") or {}).get("login")
     present = {name for name in labels if name.startswith(TYPE_PREFIX)}
-    ours = {name for name in present if added.get(name) in (workflow_actors or own_actors())}
+    ours = {name for name in present if own_label(added.get(name), name)}
     return ours, present - ours
 
 
@@ -1119,6 +1150,8 @@ def run_event(args):
     wanted |= wanted_type
     managed |= managed_types
     warnings = [] if args.dry_run else sync_labels(github, number, labels, wanted, managed)
+    if not args.dry_run:
+        remember_labels(wanted)
 
     text = summary(result, warnings)
     failed = bool(result["declared_too_low"])
@@ -1231,6 +1264,7 @@ def run_issue(args):
     warnings = []
     if not args.dry_run:
         warnings = sync_labels(github, number, labels, result["wanted"], result["managed"])
+        remember_labels(result["wanted"])
     report(issue_summary(number, result, warnings), title=result["type"] or "No type: label set")
     return 0
 
@@ -1823,7 +1857,8 @@ def t0_merge_verdict(pull_request, paths, reviews, check_runs, statuses, require
     user = pull_request.get("user") or {}
     author = (user.get("login") or "").lower()
     labelled_by = (relabel_actor(events, labels, TIER_LABELS["T0"]) or "").lower()
-    if labelled_by not in own_actors() and (not labelled_by or labelled_by == author or not may_approve(labelled_by)):
+    if not own_label(labelled_by, TIER_LABELS["T0"]) and (not labelled_by or labelled_by == author
+                                                          or not may_approve(labelled_by)):
         return "skip", f"labelled T0 by {labelled_by or 'nobody known'}, not by the risk-tier check or another maintainer"
     ai_reviewers = review_rules(rules)["ai_reviewers"]
     own = author in ai_reviewers

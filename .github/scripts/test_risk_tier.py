@@ -141,24 +141,31 @@ class RulesTest(unittest.TestCase):
         workflow = fresh()
         self.assertEqual(rt.apply_override(workflow, "T0", [".github/workflows/ci.yml"])["tier"], "T2")
 
-    def test_labels_of_the_configured_actor_are_our_own(self):
+    def test_labels_of_the_configured_actor_are_our_own_only_when_recorded(self):
+        import tempfile
         events = [{"event": "labeled", "label": {"name": "type: bug"}, "actor": {"login": "cliponaut[bot]"}},
                   {"event": "labeled", "label": {"name": "type: docs"}, "actor": {"login": "github-actions[bot]"}},
-                  {"event": "labeled", "label": {"name": "risk-tier: T1"}, "actor": {"login": "cliponaut[bot]"}}]
-        labels = {"type: bug", "type: docs", "risk-tier: T1"}
+                  {"event": "labeled", "label": {"name": "risk-tier: T2"}, "actor": {"login": "cliponaut[bot]"}}]
+        labels = {"type: bug", "type: docs", "risk-tier: T2"}
         environment = dict(os.environ)
-        try:
-            os.environ.pop("RISK_TIER_ACTOR", None)
-            self.assertEqual(rt.type_label_owners(events, labels), ({"type: docs"}, {"type: bug"}))
-            self.assertEqual(rt.relabelled(events, labels, rt.TIER_LABELS), "T1")
-            os.environ["RISK_TIER_ACTOR"] = "cliponaut[bot]"
-            # Labels the Actions bot set before the move still count as ours.
-            self.assertEqual(rt.type_label_owners(events, labels), ({"type: bug", "type: docs"}, set()))
-            self.assertIsNone(rt.relabelled(events, labels, rt.TIER_LABELS))
-            self.assertEqual(rt.workflow_tier(events, labels), "T1")
-        finally:
-            os.environ.clear()
-            os.environ.update(environment)
+        with tempfile.TemporaryDirectory() as directory:
+            try:
+                for name in ("RISK_TIER_ACTOR", "RISK_TIER_STATE"):
+                    os.environ.pop(name, None)
+                self.assertEqual(rt.type_label_owners(events, labels), ({"type: docs"}, {"type: bug"}))
+                self.assertEqual(rt.relabelled(events, labels, rt.TIER_LABELS), "T2")
+                os.environ.update({"RISK_TIER_ACTOR": "cliponaut[bot]", "RISK_TIER_STATE": directory})
+                # The same account's AI reviewer raised the tier: nothing recorded, so it counts as a person's raise.
+                self.assertEqual(rt.relabelled(events, labels, rt.TIER_LABELS), "T2")
+                self.assertIsNone(rt.workflow_tier(events, labels))
+                rt.remember_labels({"type: bug", "risk-tier: T2"})
+                # Recorded as set by the script: its own, and labels the Actions bot set before the move still are.
+                self.assertEqual(rt.type_label_owners(events, labels), ({"type: bug", "type: docs"}, set()))
+                self.assertIsNone(rt.relabelled(events, labels, rt.TIER_LABELS))
+                self.assertEqual(rt.workflow_tier(events, labels), "T2")
+            finally:
+                os.environ.clear()
+                os.environ.update(environment)
 
     def test_cached_answer_reads_the_state_file_before_artifacts(self):
         import tempfile
