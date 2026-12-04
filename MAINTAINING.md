@@ -227,8 +227,8 @@ the labels are set, and again in `review-policy.yml` on every submitted or dismi
   request merges itself (see below). When the AI reviewer only comments or asks for changes, a maintainer's approval
   takes its place.
 * T1: one approval from a maintainer.
-* T2: one approval from a maintainer and, for each changed file that the repo's `CODEOWNERS` assigns, an approval from
-  one of its owners. Repos without `CODEOWNERS` need any maintainer.
+* T2: one approval from a maintainer and, for each changed file that the repo's owners assign (see below), an approval
+  from one of its owners. Repos without owners need any maintainer.
 
 Every tier also waits for the AI review: a review by one of `[review] ai_reviewers` on the latest commit, with
 any verdict. Its last approval or change request counts, so its replies in review threads do not take it back. A review
@@ -257,17 +257,33 @@ Add the label when you open a merge-up, so the AI reviewer never starts on it.
 
 A maintainer is anyone in `[review] maintainers`, or anyone with write access to the repo. The list is in the global
 rules, and a repo's own rules can replace it. A change
-request from a maintainer blocks every tier until it is dismissed or followed by an approval. People are asked last. Once the AI
-review of the latest commit is in without a change request (on the AI reviewer's own pull requests, once its check
-passed), and nobody has been asked yet, the check requests the `[review] team` (micronaut-projects/reviewers) on T1
-and T2 pull requests. The team's GitHub auto-assignment then picks one member by load, never the author. T0 asks nobody.
-GitHub requests code owners by itself when a pull request is ready, so a T2 pull request in a repo with `CODEOWNERS`
-goes to its owners, and the team is not asked on top. On pull requests from forks the review event's token is read-only,
-so the AI reviewer requests the team there.
+request from a maintainer blocks every tier until it is dismissed or followed by an approval.
 
-Only T2 areas go in `CODEOWNERS`, so that the team spreads the rest. Its owners are people, not teams: the
-workflow's token cannot read team membership, so any maintainer's approval covers a team's files. On a T2 pull request,
-the check notes changed files under the repo's T2 paths that `CODEOWNERS` leaves without an owner.
+People are asked last, so that nobody is notified about a pull request that is not ready for them. `request-reviewers.yml`
+asks once every check on the head commit has passed (CI, Sonar's quality gate and the CLA included; the
+`review-policy` check aside), the checks the branch requires have reported, and, on pull requests from branches of the
+repo, the checks in `[review] wait_for_checks` (Sonar, which reports after CI) have too, and the AI review of that commit is in without a change request (on the AI reviewer's own
+pull requests, once its check passed). It runs when a workflow, another app's check suite or a commit status finishes,
+on the default branch, so its token may request reviews on pull requests from forks too. T0 asks nobody. On a T2 pull
+request whose changed files have owners, it asks every owner of each file group that has not approved yet, unless one
+of them has been asked or has reviewed already; the author is never asked, and files the author owns alone need any
+maintainer. Otherwise, when no maintainer has been asked or has reviewed, it
+asks the `[review] team` (micronaut-projects/reviewers), whose GitHub auto-assignment picks one member by load, never
+the author. A new push that breaks a check does not take a request back.
+
+The owners of a repo's T2 areas are listed in its `.github/risk-tiers.toml`, in the order CODEOWNERS would use (the last
+matching entry wins):
+
+```toml
+[[review.owners]]
+paths = ["inject/src/main/**", "core-processor/src/main/**"]
+owners = ["graemerocher", "dstepanov"]
+```
+
+Do not use `CODEOWNERS` for this: GitHub asks code owners as soon as a pull request opens or leaves draft, before CI or
+the AI review. A repo with no `[[review.owners]]` still reads its `CODEOWNERS`, while it moves. Only T2 areas get owners,
+so that the team spreads the rest, and owners are people, not teams. On a T2 pull request, the check notes changed
+files under the repo's T2 paths that have no owner.
 
 A repo enforces the policy by setting `enforce = true` under `[review]` in its `.github/risk-tiers.toml`. Until then the
 check only reports what it would need, passes, and requests no one. Setting it in the global rules enforces it everywhere.

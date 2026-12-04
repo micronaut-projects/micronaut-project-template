@@ -137,6 +137,10 @@ skip_authors = ["micronaut-build"]
 # labels), and the people's reviews their tier needs still apply. A merge-up only carries changes already reviewed on
 # the lower branch.
 skip_ai_labels = ["type: merge-up"]
+# People are asked to review once every check on the head commit has passed, the checks the branch requires have
+# reported, and, on pull requests from branches of the repository, these checks too: Sonar reports after CI, and
+# forks get no Sonar analysis until a maintainer runs it.
+wait_for_checks = ["SonarCloud Code Analysis"]
 
 [automerge]
 # T0 pull requests in these repositories merge themselves, without a person's review, once an AI reviewer of [review]

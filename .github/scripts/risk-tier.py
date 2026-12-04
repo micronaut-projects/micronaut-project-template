@@ -1372,11 +1372,34 @@ def review_rules(rules):
     skip_ai_labels = review.get("skip_ai_labels", [])
     if not isinstance(skip_ai_labels, list) or not all(isinstance(name, str) for name in skip_ai_labels):
         raise ValueError("Invalid risk tier rules: [review] skip_ai_labels must be a list of labels")
+    owners = review.get("owners", [])
+    if not isinstance(owners, list) or not all(
+            isinstance(entry, dict) and set(entry) == {"paths", "owners"}
+            and isinstance(entry["paths"], list) and entry["paths"]
+            and all(isinstance(path, str) and path for path in entry["paths"])
+            and isinstance(entry["owners"], list)
+            and all(isinstance(login, str) and login.lstrip("@") and "/" not in login for login in entry["owners"])
+            for entry in owners):
+        raise ValueError("Invalid risk tier rules: each [[review.owners]] needs paths, a list of globs, and owners, a "
+                         "list of logins")
+    wait_for_checks = review.get("wait_for_checks", [])
+    if not isinstance(wait_for_checks, list) or not all(isinstance(name, str) for name in wait_for_checks):
+        raise ValueError("Invalid risk tier rules: [review] wait_for_checks must be a list of check names")
     return {"maintainers": [login.lower() for login in maintainers], "enforce": review.get("enforce", False),
+            "wait_for_checks": wait_for_checks,
             "ai_reviewers": [login.lower() for login in ai_reviewers],
             "require_ai_pass": review.get("require_ai_pass", False), "ai_checks": ai_checks,
             "skip_authors": [login.lower() for login in skip_authors], "team": team,
-            "skip_ai_labels": [name.lower() for name in skip_ai_labels]}
+            "skip_ai_labels": [name.lower() for name in skip_ai_labels],
+            "owners": [(path, [login.lstrip("@").lower() for login in entry["owners"]])
+                       for entry in owners for path in entry["paths"]]}
+
+
+def owner_entries(policy, codeowners):
+    """The (pattern, owners) pairs that give T2 files their owners: [[review.owners]] when the repository has any, else
+    its CODEOWNERS. As in CODEOWNERS, the last matching pattern wins. Owners in [[review.owners]] are only asked by
+    request-reviewers.yml, once a pull request is ready for them; GitHub asks CODEOWNERS owners as soon as it opens."""
+    return policy["owners"] or codeowners
 
 
 def parse_codeowners(text):
@@ -1415,11 +1438,12 @@ def latest_reviews(reviews, author):
     return {login: state for login, state in states.items() if state != "DISMISSED"}
 
 
-def review_verdict(tier, paths, codeowners, approvers, blockers, ai=None):
+def review_verdict(tier, paths, codeowners, approvers, blockers, ai=None, author=None):
     """Whether a pull request has the reviews its tier needs, and why.
 
     T0 needs no person: the AI review is enough. T1 needs one approval from a maintainer. T2 needs one approval,
-    and for each changed file that CODEOWNERS assigns, an approval from one of its owners. A change request from a
+    and for each changed file that ``codeowners`` assigns ([[review.owners]], else CODEOWNERS), an approval from one of
+    its owners. A change request from a
     maintainer blocks every tier until it is dismissed or followed by an approval. Team owners (org/team) cannot be
     resolved with the workflow's token, so any maintainer's approval covers their files.
 
@@ -1450,18 +1474,26 @@ def review_verdict(tier, paths, codeowners, approvers, blockers, ai=None):
         return False, [f"{tier} needs one approval from a maintainer"]
     reasons.append(f"approved by {', '.join(sorted(approvers))}")
     if tier == "T2" and codeowners:
-        missing = {}
-        for path in paths:
-            owners = owners_of(path, codeowners)
-            users = [owner for owner in owners if "/" not in owner]
-            if users and len(users) == len(owners) and not set(users) & approvers:
-                missing.setdefault(tuple(users), []).append(path)
+        missing = missing_owners(paths, codeowners, approvers, author)
         for owners, files in sorted(missing.items()):
             reasons.append(f"{len(files)} file(s) owned by {' or '.join(owners)} need one of them to approve, such as "
                            f"`{files[0]}`")
         if missing:
             return False, reasons
     return True, reasons
+
+
+def missing_owners(paths, codeowners, approvers, author=None):
+    """The owner groups of the changed files that none of ``approvers`` belongs to, each with its files, leaving out the
+    author, who cannot approve. Files owned by a team (org/team), or by the author alone, are left out: any
+    maintainer's approval covers them."""
+    missing = {}
+    for path in paths:
+        owners = [owner for owner in owners_of(path, codeowners) if owner != author]
+        users = [owner for owner in owners if "/" not in owner]
+        if users and len(users) == len(owners) and not set(users) & approvers:
+            missing.setdefault(tuple(users), []).append(path)
+    return missing
 
 
 def unowned_t2_files(paths, rules, codeowners):
@@ -1479,15 +1511,47 @@ def read_codeowners(root="."):
     return None, []
 
 
-def run_review(args):
-    """The review-policy check: whether the pull request has the reviews its risk tier needs, and, when the policy is
-    enforced, a review request to the [review] team once the AI review is done, if nobody has been asked yet."""
-    with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
-        event = json.load(event_file)
-    number = event["pull_request"]["number"]
-    github = GitHub(os.environ.get("GITHUB_TOKEN"), os.environ["GITHUB_REPOSITORY"],
-                    os.environ.get("GITHUB_API_URL", "https://api.github.com"))
-    rules = load_rules(args.rules, args.repository_rules)
+# Checks that never gate the review request: the review-policy check waits for the reviews themselves.
+REVIEW_GATE_IGNORED = {"review-policy"}
+
+
+def ci_verdict(github, sha, required):
+    """Whether every check and commit status on a commit has passed, apart from the review-policy check, and every
+    check in ``required`` (names, or (name, app id) pairs) has reported, as from checks_verdict: (passed, waiting or
+    failed, reason). People are only asked to review a commit whose checks all passed, Sonar's quality gate and the
+    CLA included."""
+    runs = [run for run in check_runs(github, sha) if run.get("name") not in REVIEW_GATE_IGNORED]
+    required = {check if isinstance(check, tuple) else (check, None) for check in required}
+    return checks_verdict(runs, commit_statuses(github, sha),
+                          {check for check in required if check[0] not in REVIEW_GATE_IGNORED})
+
+
+def review_requests(policy, tier, author, paths, codeowners, approvers, asked, teams):
+    """Who to ask to review a T1 or T2 pull request that is ready for people, as (users, team): for T2, every owner of
+    the changed files whose group has not approved and none of whose owners has been asked or has reviewed yet, and
+    otherwise the [review] team when nobody has been asked, has reviewed or has approved. ``asked`` holds the people
+    requested or with a review of any kind, as GitHub drops a reviewer from the requests once they review. The author
+    is never asked."""
+    if tier == "T2" and codeowners:
+        missing = missing_owners(paths, codeowners, approvers, author)
+        owners = set()
+        for group in missing:
+            if not set(group) & asked:
+                owners |= set(group)
+        if owners:
+            return sorted(owners), None
+        if missing:
+            # Every group missing an approval has an owner asked already.
+            return [], None
+    if policy["team"] and not asked and not teams and not approvers:
+        return [], policy["team"]
+    return [], None
+
+
+def review_pull_request(github, rules, number, request, summary=True):
+    """The review-policy check of one pull request: whether it has the reviews its risk tier needs, and, when the
+    policy is enforced and ``request`` is set, review requests once it is ready for people. Returns (passed, reasons,
+    report)."""
     policy = review_rules(rules)
     # The event's copy is stale: the risk-tier job of the same run may just have labelled the pull request.
     pull_request, _ = github.request("GET", f"pulls/{number}")
@@ -1497,6 +1561,10 @@ def run_review(args):
     tier = max(tiers, key=TIERS.index) if tiers else None
     paths = changed_paths(github.changed_files(number))
     codeowners_file, codeowners = read_codeowners()
+    if policy["owners"]:
+        codeowners_file = "[[review.owners]] of .github/risk-tiers.toml"
+    codeowners = owner_entries(policy, codeowners)
+    head = (pull_request.get("head") or {}).get("sha")
 
     def may_approve(login):
         return login in policy["maintainers"] or github.permission(login) in APPROVING_PERMISSIONS
@@ -1516,11 +1584,9 @@ def run_review(args):
     elif author in policy["ai_reviewers"]:
         # The AI reviewer cannot review its own pull requests: its check run on the head commit gives its verdict.
         if policy["require_ai_pass"]:
-            head = (pull_request.get("head") or {}).get("sha")
             ai = ai_check_state(check_runs(github, head) if head else [], policy["ai_reviewers"], policy["ai_checks"],
                                 number)
     elif policy["require_ai_pass"] and not bot_author(pull_request.get("user"), rules):
-        head = (pull_request.get("head") or {}).get("sha")
         base = (pull_request.get("base") or {}).get("ref")
         ai = ai_review_state(reviews, policy["ai_reviewers"], head,
                              lambda commit: bool(base) and github.same_changes(commit, head, base))
@@ -1530,43 +1596,132 @@ def run_review(args):
         # Its changes were reviewed where they came from, such as the template pull request behind a files sync.
         passed, reasons = True, [f"opened by {author}, whose pull requests need no review (`[review] skip_authors`)"]
     else:
-        passed, reasons = review_verdict(tier, paths, codeowners, approvers, blockers, ai)
+        passed, reasons = review_verdict(tier, paths, codeowners, approvers, blockers, ai, author)
 
     notes = []
     requested = [user["login"] for user in pull_request.get("requested_reviewers", [])]
     teams = [team["slug"] for team in pull_request.get("requested_teams", [])]
-    # People are asked last: once the AI reviewer has had its say on the head commit without asking for changes (or no
-    # AI review is required), and only when nobody has been asked yet. GitHub asks code owners itself; the team's own
-    # auto-assignment then picks one member, never the author.
+    reviewed = {((review.get("user") or {}).get("login") or "").lower() for review in reviews
+                if review.get("state") in AI_REVIEW_STATES
+                if (review.get("user") or {}).get("type") != "Bot"
+                and not ((review.get("user") or {}).get("login") or "").lower().endswith("[bot]")}
+    # A review by someone who cannot approve, such as a passing contributor, asks nobody.
+    asked = ({login.lower() for login in requested} | {login for login in reviewed - {"", author}
+                                                       if login in approvers | blockers or may_approve(login)})
+    # People are asked last: once every check on the head commit has passed (Sonar's quality gate included) and the AI
+    # reviewer has had its say on it without asking for changes (or no AI review is required). T2 files with owners
+    # ask those owners, anything else the team, whose auto-assignment picks one member, never the author.
     ai_done = ai is None or (ai["reviewed"] and ai["state"] != "CHANGES_REQUESTED" and not ai.get("blocking"))
-    if (policy["enforce"] and args.request and policy["team"] and tier in ("T1", "T2") and not skipped
-            and not pull_request.get("draft")
-            and ai_done and not requested and not teams and not approvers and not blockers):
-        try:
-            github.request("POST", f"pulls/{number}/requested_reviewers", {"team_reviewers": [policy["team"]]})
-            notes.append(f"Requested a review from the {policy['team']} team, whose auto-assignment picks one member.")
-        except urllib.error.URLError as error:
-            print(f"::warning::Could not request a review from the {policy['team']} team: {error}")
+    if (policy["enforce"] and request and tier in ("T1", "T2") and not skipped and not passed
+            and not pull_request.get("draft") and ai_done and not blockers):
+        users, team = review_requests(policy, tier, author, paths, codeowners, approvers, asked, teams)
+        ci, ci_reason = "passed", ""
+        if (users or team) and head:
+            base = (pull_request.get("base") or {}).get("ref")
+            try:
+                required = list(required_checks(github, base)) if base else []
+            except urllib.error.URLError as error:
+                print(f"::warning::Could not read the checks {base} requires: {error}")
+                required = []
+            head_repository = ((pull_request.get("head") or {}).get("repo") or {}).get("full_name")
+            if head_repository and head_repository == github.repository:
+                # Forks get no Sonar analysis until a maintainer runs it, so only branches of the repository wait.
+                required += policy["wait_for_checks"]
+            ci, ci_reason = ci_verdict(github, head, required)
+        if ci != "passed":
+            notes.append(f"People are asked to review once every check has passed: {ci_reason}.")
+        elif users or team:
+            asked = " and ".join(filter(None, [", ".join(users), team and f"the {team} team, whose auto-assignment picks "
+                                                                           f"one member"]))
+            try:
+                github.request("POST", f"pulls/{number}/requested_reviewers",
+                               {"reviewers": users} if users else {"team_reviewers": [team]})
+                notes.append(f"Requested a review from {asked}.")
+            except urllib.error.URLError as error:
+                print(f"::warning::Could not request a review from {asked}: {error}")
     if codeowners and tier == "T2":
         unowned = unowned_t2_files(paths, rules, codeowners)
         if unowned:
             notes.append(f"{len(unowned)} changed file(s) in this repository's T2 areas have no owner in "
-                         f"`{codeowners_file}`, such as `{unowned[0]}`. Add them to it, or narrow the T2 paths.")
+                         f"{codeowners_file}, such as `{unowned[0]}`. Add them to it, or narrow the T2 paths.")
 
-    lines = [f"## Review policy: {'met' if passed else 'not met yet'}", "",
+    lines = [f"## Review policy{f' of #{number}' if not summary else ''}: {'met' if passed else 'not met yet'}", "",
              f"Risk tier: {tier or 'not labelled yet'}. " + "; ".join(reasons) + ".", ""]
     if not policy["enforce"]:
         lines += ["The policy is not enforced in this repository yet (`[review] enforce`), so this check passes "
                   "either way.", ""]
     lines += [f"> [!NOTE]\n> {note}\n" for note in notes]
-    text = "\n".join(lines)
+    return passed, reasons, "\n".join(lines)
+
+
+def write_summary(text):
     print(text)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
             summary_file.write(text + "\n")
-    if not passed and policy["enforce"]:
+
+
+def run_review(args):
+    """The review-policy check: whether the pull request of the current event has the reviews its risk tier needs,
+    and, with ``--request``, review requests once it is ready for people."""
+    with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
+        event = json.load(event_file)
+    github = GitHub(os.environ.get("GITHUB_TOKEN"), os.environ["GITHUB_REPOSITORY"],
+                    os.environ.get("GITHUB_API_URL", "https://api.github.com"))
+    rules = load_rules(args.rules, args.repository_rules)
+    passed, reasons, text = review_pull_request(github, rules, event["pull_request"]["number"], args.request)
+    write_summary(text)
+    if not passed and review_rules(rules)["enforce"]:
         print(f"::error title=Review policy not met::{'; '.join(reasons)}")
         return 1
+    return 0
+
+
+def event_pull_requests(github, event):
+    """The open pull requests whose head is the commit a workflow_run, check_suite or status event reports on, as
+    numbers. Events from forks carry no pull requests, so they are looked up by commit, then by head branch."""
+    run = event.get("workflow_run") or event.get("check_suite")
+    if run:
+        sha = run.get("head_sha")
+        numbers = [pull["number"] for pull in run.get("pull_requests") or []]
+        owner = ((run.get("head_repository") or {}).get("owner") or {}).get("login")
+        branch = run.get("head_branch")
+    else:
+        sha, numbers, owner, branch = event.get("sha"), [], None, None
+    if not sha:
+        return []
+    if not numbers:
+        answer, _ = github.request("GET", f"commits/{sha}/pulls")
+        numbers = [pull["number"] for pull in answer or [] if pull.get("state") == "open"]
+    if not numbers and owner and branch:
+        head = urllib.parse.quote(f"{owner}:{branch}", safe="")
+        answer, _ = github.request("GET", f"pulls?state=open&head={head}")
+        numbers = [pull["number"] for pull in answer or []]
+    found = []
+    for number in sorted(set(numbers)):
+        pull_request, _ = github.request("GET", f"pulls/{number}")
+        if pull_request.get("state") == "open" and (pull_request.get("head") or {}).get("sha") == sha:
+            found.append(number)
+    return found
+
+
+def run_request(args):
+    """Asks for the reviews of the pull requests whose checks just finished (a workflow_run, check_suite or status
+    event), once each is ready for people. It runs on the default branch with a token that may write, forks
+    included, and never fails: the review-policy check reports the verdict."""
+    with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
+        event = json.load(event_file)
+    github = GitHub(os.environ.get("GITHUB_TOKEN"), os.environ["GITHUB_REPOSITORY"],
+                    os.environ.get("GITHUB_API_URL", "https://api.github.com"))
+    rules = load_rules(args.rules, args.repository_rules)
+    if not review_rules(rules)["enforce"]:
+        print("The review policy is not enforced in this repository (`[review] enforce`), so nobody is asked.")
+        return 0
+    numbers = event_pull_requests(github, event)
+    if not numbers:
+        print("No open pull request has this commit as its head.")
+    for number in numbers:
+        write_summary(review_pull_request(github, rules, number, True, summary=False)[2])
     return 0
 
 
@@ -2144,7 +2299,10 @@ def main(argv=None):
     review = sub.add_parser("review", help="check that the pull request of the current event has the reviews its tier "
                                            "needs")
     review.add_argument("--request", action="store_true",
-                        help="request a review from the [review] team once the AI review is done and nobody has been asked")
+                        help="ask for the reviews the tier needs (the T2 owners, else the [review] team) once every "
+                             "check has passed and the AI review is done")
+    sub.add_parser("request", help="ask for the reviews of the pull requests whose checks just finished (a workflow_run, "
+                                   "check_suite or status event), once each is ready for people")
     issue = sub.add_parser("issue", help="label the issue of the current GitHub Actions event with its type, and assign "
                                          "the lead maintainers to a safe issue from someone outside the maintainers")
     issue.add_argument("--dry-run", action="store_true", help="compute and report, without changing the issue")
@@ -2166,7 +2324,8 @@ def main(argv=None):
     kpi2.add_argument("--output", help="write each pull request's result to this JSON file")
     kpi2.add_argument("--no-jev", action="store_true", help="count the pull requests to classify, without asking Jev")
     args = parser.parse_args(argv)
-    return {"event": run_event, "replay": run_replay, "review": run_review, "issue": run_issue,
+    return {"event": run_event, "replay": run_replay, "review": run_review, "request": run_request,
+            "issue": run_issue,
             "backfill": run_backfill, "automerge": run_automerge, "kpi2": run_kpi2}[args.command](args)
 
 

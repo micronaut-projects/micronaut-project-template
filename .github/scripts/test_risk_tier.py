@@ -1232,15 +1232,25 @@ class RunBackfillTest(unittest.TestCase):
 
 
 class FakeReviewGitHub:
-    def __init__(self, pull_request, reviews, files, load=None):
+    def __init__(self, pull_request, reviews, files, load=None, checks=None, statuses=None, commit_pulls=None):
         self.pull_request, self.reviews, self.files, self.load = pull_request, reviews, files, load or {}
+        self.checks, self.statuses, self.commit_pulls = checks or [], statuses or [], commit_pulls or []
         self.api_url = "https://api.github.com"
+        self.repository = "micronaut-projects/x"
         self.posts = []
+        self.gets = []
 
     def request(self, method, path, data=None):
         if method == "POST":
             self.posts.append((path, data))
             return {}, ""
+        self.gets.append(path)
+        if "/check-runs" in path:
+            return {"check_runs": self.checks, "total_count": len(self.checks)}, ""
+        if path.endswith("/status") or "/status?" in path:
+            return {"statuses": self.statuses, "total_count": len(self.statuses)}, ""
+        if path.endswith("/pulls") or path.startswith("pulls?"):
+            return self.commit_pulls, ""
         if "search/issues" in path:
             login = path.split("review-requested%3A", 1)[1].split("%20", 1)[0]
             return {"total_count": self.load.get(login, 0)}, ""
@@ -1429,6 +1439,100 @@ class RunReviewTest(unittest.TestCase):
                                   [{"user": {"login": "someone"}, "state": "APPROVED"}], ["a/src/main/A.java"])
         self.assertEqual(self.run_review(github, enforce=True, request=False), 1)
 
+    def test_no_request_until_every_check_passed(self):
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
+        running = [check("Java CI passed", status="in_progress"), check("review-policy", conclusion="failure")]
+        failed = [check("Java CI passed"), check("SonarCloud Code Analysis", conclusion="failure", app=SONAR)]
+        for checks, statuses in ((running, []), (failed, []), ([], [{"context": "license/cla", "state": "pending"}])):
+            github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"], checks=checks,
+                                      statuses=statuses)
+            self.assertEqual(self.run_review(github, enforce=True), 1)
+            self.assertEqual(github.posts, [], checks or statuses)
+        # The review-policy check itself fails until the reviews are in, so it never holds the request back.
+        github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"],
+                                  checks=[check("Java CI passed"), check("review-policy", conclusion="failure"),
+                                          check("SonarCloud Code Analysis", app=SONAR)],
+                                  statuses=[{"context": "license/cla", "state": "success"}])
+        self.run_review(github, enforce=True)
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["reviewers"]})])
+
+    def test_t2_asks_the_owners_from_the_rules_not_the_team(self):
+        owners = ('[[review.owners]]\npaths = ["a/src/main/**"]\nowners = ["graemerocher", "@dstepanov"]\n'
+                  '[[review.owners]]\npaths = ["b/src/main/**"]\nowners = ["sdelamo"]\n')
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
+        github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java", "b/src/main/B.java", "c/C.java"])
+        self.assertEqual(self.run_review(github, enforce=True, tier="T2", extra_rules=owners), 1)
+        # The author owns b alone, so only a's owners are asked.
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers",
+                                         {"reviewers": ["dstepanov", "graemerocher"]})])
+        # One of them asked already: nobody else is asked, and the check still needs an owner's approval.
+        github = FakeReviewGitHub(dict(pull, requested_reviewers=[{"login": "dstepanov"}]), [ai_review()],
+                                  ["a/src/main/A.java"])
+        self.assertEqual(self.run_review(github, enforce=True, tier="T2", extra_rules=owners), 1)
+        self.assertEqual(github.posts, [])
+        # A maintainer who is not an owner approved: the owners are still asked, and still needed.
+        approved = [ai_review(), {"user": {"login": "committer"}, "state": "APPROVED", "commit_id": HEAD}]
+        github = FakeReviewGitHub(dict(pull), approved, ["a/src/main/A.java"])
+        self.assertEqual(self.run_review(github, enforce=True, tier="T2", extra_rules=owners), 1)
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers",
+                                         {"reviewers": ["dstepanov", "graemerocher"]})])
+        # T2 files without owners go to the team.
+        github = FakeReviewGitHub(dict(pull), [ai_review()], ["c/src/main/C.java"])
+        self.run_review(github, enforce=True, tier="T2", extra_rules=owners)
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["reviewers"]})])
+
+    def test_owner_who_reviewed_or_author_alone_is_not_asked_again(self):
+        owners = ('[[review.owners]]\npaths = ["a/src/main/**"]\nowners = ["graemerocher", "dstepanov"]\n'
+                  '[[review.owners]]\npaths = ["b/src/main/**"]\nowners = ["sdelamo"]\n')
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
+        # GitHub drops a reviewer from the requests once they comment: that still counts as asked.
+        commented = [ai_review(), {"user": {"login": "dstepanov"}, "state": "COMMENTED", "commit_id": HEAD}]
+        github = FakeReviewGitHub(dict(pull), commented, ["a/src/main/A.java"])
+        github.permission = lambda login: "write"
+        self.assertEqual(self.run_review(github, enforce=True, tier="T2", extra_rules=owners), 1)
+        self.assertEqual(github.posts, [])
+        # Files the author owns alone go to the team, and any maintainer's approval covers them.
+        github = FakeReviewGitHub(dict(pull), [ai_review()], ["b/src/main/B.java"])
+        self.run_review(github, enforce=True, tier="T2", extra_rules=owners)
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["reviewers"]})])
+        approved = [ai_review(), {"user": {"login": "committer"}, "state": "APPROVED", "commit_id": HEAD}]
+        github = FakeReviewGitHub(dict(pull), approved, ["b/src/main/B.java"])
+        self.assertEqual(self.run_review(github, enforce=True, tier="T2", extra_rules=owners), 0)
+
+    def test_branch_waits_for_sonar_and_required_checks_to_report(self):
+        repo = {"full_name": "micronaut-projects/x"}
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [],
+                "head": {"sha": HEAD, "repo": repo}, "base": {"ref": "5.0.x", "repo": repo}}
+        github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"], checks=[check("Java CI passed")])
+        self.run_review(github, enforce=True)
+        self.assertEqual(github.posts, [])
+        github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"],
+                                  checks=[check("Java CI passed"), check("SonarCloud Code Analysis", app=SONAR)])
+        self.run_review(github, enforce=True)
+        self.assertEqual(len(github.posts), 1)
+        # A fork gets no Sonar analysis on its own, so it does not wait for it.
+        fork = dict(pull, head={"sha": HEAD, "repo": {"full_name": "someone/x"}})
+        github = FakeReviewGitHub(fork, [ai_review()], ["a/src/main/A.java"], checks=[check("Java CI passed")])
+        self.run_review(github, enforce=True)
+        self.assertEqual(len(github.posts), 1)
+        # A check the branch requires waits until it reports, such as the CLA.
+        github = FakeReviewGitHub(dict(fork), [ai_review()], ["a/src/main/A.java"], checks=[check("Java CI passed")])
+        github.paginate = lambda path: ([{"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "license/cla"}, {"context": "review-policy"}]}}]
+            if path.startswith("rules/") else github.reviews)
+        self.run_review(github, enforce=True)
+        self.assertEqual(github.posts, [])
+
+    def test_rule_owners_replace_codeowners(self):
+        policy = rt.review_rules({"review": {"owners": [{"paths": ["a/**"], "owners": ["x"]}]}})
+        self.assertEqual(rt.owner_entries(policy, [("*", ["y"])]), [("a/**", ["x"])])
+        self.assertEqual(rt.owner_entries(rt.review_rules({}), [("*", ["y"])]), [("*", ["y"])])
+        for owners in ([{"paths": "a/**", "owners": ["x"]}], [{"paths": ["a/**"], "owners": ["org/team"]}],
+                       [{"paths": [], "owners": ["x"]}], [{"paths": ["a/**"]}], [{"paths": ["a/**"], "owners": ["@"]}],
+                       "x"):
+            with self.assertRaises(ValueError, msg=owners):
+                rt.review_rules({"review": {"owners": owners}})
+
     def test_not_enforced_reports_only(self):
         github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [], "requested_teams": []},
                                   [], ["a/src/main/A.java"])
@@ -1437,6 +1541,75 @@ class RunReviewTest(unittest.TestCase):
 
 
 HEAD = "abc123"
+SONAR = 198288
+
+
+def check(name, status="completed", conclusion="success", app=15368):
+    return {"id": len(name), "name": name, "status": status, "conclusion": conclusion, "app": {"id": app}}
+
+
+class RunRequestTest(unittest.TestCase):
+    def run_request(self, github, event, enforce=True):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            event_path = os.path.join(directory, "event.json")
+            with open(event_path, "w") as event_file:
+                json.dump(event, event_file)
+            repository_rules = os.path.join(directory, "risk-tiers.toml")
+            with open(repository_rules, "w") as rules_file:
+                rules_file.write(f"[review]\nenforce = {'true' if enforce else 'false'}\n")
+            github.pull_request.setdefault("labels", [{"name": "risk-tier: T1"}])
+            original, rt.GitHub = rt.GitHub, lambda *args: github
+            environment = dict(os.environ)
+            os.environ.update({"GITHUB_EVENT_PATH": event_path, "GITHUB_REPOSITORY": "micronaut-projects/x"})
+            os.environ.pop("GITHUB_STEP_SUMMARY", None)
+            cwd = os.getcwd()
+            os.chdir(directory)
+            try:
+                return rt.main(["--rules", _GLOBAL, "--repository-rules", repository_rules, "request"])
+            finally:
+                os.chdir(cwd)
+                rt.GitHub = original
+                os.environ.clear()
+                os.environ.update(environment)
+
+    def pull(self, **changes):
+        return dict({"number": 7, "state": "open", "user": {"login": "sdelamo"}, "requested_reviewers": [],
+                     "requested_teams": [], "head": {"sha": HEAD}}, **changes)
+
+    def test_finished_ci_asks_the_team(self):
+        github = FakeReviewGitHub(self.pull(), [ai_review()], ["a/src/main/A.java"], checks=[check("Java CI passed")])
+        event = {"workflow_run": {"head_sha": HEAD, "pull_requests": [{"number": 7}]}}
+        self.assertEqual(self.run_request(github, event), 0)
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["reviewers"]})])
+
+    def test_fork_pull_request_is_found_by_its_commit(self):
+        github = FakeReviewGitHub(self.pull(), [ai_review()], ["a/src/main/A.java"],
+                                  checks=[check("SonarCloud Code Analysis", app=SONAR)],
+                                  commit_pulls=[{"number": 7, "state": "open"}])
+        self.assertEqual(self.run_request(github, {"check_suite": {"head_sha": HEAD, "pull_requests": []}}), 0)
+        self.assertIn(f"commits/{HEAD}/pulls", github.gets)
+        self.assertEqual(len(github.posts), 1)
+        github = FakeReviewGitHub(self.pull(), [ai_review()], ["a/src/main/A.java"],
+                                  commit_pulls=[{"number": 7, "state": "open"}])
+        self.assertEqual(self.run_request(github, {"sha": HEAD, "state": "success"}), 0)
+        self.assertEqual(len(github.posts), 1)
+
+    def test_stale_event_or_pending_checks_ask_nobody(self):
+        github = FakeReviewGitHub(self.pull(head={"sha": "newer"}), [ai_review()], ["a/src/main/A.java"])
+        self.assertEqual(self.run_request(github, {"workflow_run": {"head_sha": HEAD,
+                                                                    "pull_requests": [{"number": 7}]}}), 0)
+        self.assertEqual(github.posts, [])
+        github = FakeReviewGitHub(self.pull(), [ai_review()], ["a/src/main/A.java"],
+                                  checks=[check("Java CI passed"), check("native", status="queued")])
+        self.assertEqual(self.run_request(github, {"workflow_run": {"head_sha": HEAD,
+                                                                    "pull_requests": [{"number": 7}]}}), 0)
+        self.assertEqual(github.posts, [])
+
+    def test_not_enforced_asks_nobody(self):
+        github = FakeReviewGitHub(self.pull(), [ai_review()], ["a/src/main/A.java"])
+        self.assertEqual(self.run_request(github, {"sha": HEAD}, enforce=False), 0)
+        self.assertEqual(github.posts, [])
 
 
 def t0_pull(labels=("risk-tier: T0",), author="committer", draft=False, user_type="User"):
