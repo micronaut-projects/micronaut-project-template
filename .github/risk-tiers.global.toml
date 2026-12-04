@@ -133,6 +133,10 @@ ai_checks = ["AI review"]
 # Pull requests by these accounts need no review, from people or the AI reviewer: micronaut-build opens the files sync
 # pull requests, whose changes were reviewed in the template. A maintainer's change request still blocks them.
 skip_authors = ["micronaut-build"]
+# Pull requests with one of these labels need no AI review: the AI reviewer skips them (its routes exclude the same
+# labels), and the people's reviews their tier needs still apply. A merge-up only carries changes already reviewed on
+# the lower branch.
+skip_ai_labels = ["type: merge-up"]
 
 [automerge]
 # T0 pull requests in these repositories merge themselves, without a person's review, once an AI reviewer of [review]
