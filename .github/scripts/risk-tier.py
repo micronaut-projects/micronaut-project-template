@@ -1345,12 +1345,9 @@ APPROVING_PERMISSIONS = {"admin", "maintain", "write"}
 
 
 def review_rules(rules):
-    """The [review] table: the maintainers and the team asked to review, the AI reviewers whose pass every tier needs, and whether the
+    """The [review] table: the team asked to review, the AI reviewers whose pass every tier needs, and whether the
     review-policy check enforces the policy."""
     review = rules.get("review", {})
-    maintainers = review.get("maintainers", [])
-    if not isinstance(maintainers, list) or not all(isinstance(login, str) for login in maintainers):
-        raise ValueError("Invalid risk tier rules: [review] maintainers must be a list of logins")
     if not isinstance(review.get("enforce", False), bool):
         raise ValueError("Invalid risk tier rules: [review] enforce must be true or false")
     ai_reviewers = review.get("ai_reviewers", [])
@@ -1385,7 +1382,7 @@ def review_rules(rules):
     wait_for_checks = review.get("wait_for_checks", [])
     if not isinstance(wait_for_checks, list) or not all(isinstance(name, str) for name in wait_for_checks):
         raise ValueError("Invalid risk tier rules: [review] wait_for_checks must be a list of check names")
-    return {"maintainers": [login.lower() for login in maintainers], "enforce": review.get("enforce", False),
+    return {"enforce": review.get("enforce", False),
             "wait_for_checks": wait_for_checks,
             "ai_reviewers": [login.lower() for login in ai_reviewers],
             "require_ai_pass": review.get("require_ai_pass", False), "ai_checks": ai_checks,
@@ -1567,7 +1564,7 @@ def review_pull_request(github, rules, number, request, summary=True):
     head = (pull_request.get("head") or {}).get("sha")
 
     def may_approve(login):
-        return login in policy["maintainers"] or github.permission(login) in APPROVING_PERMISSIONS
+        return github.permission(login) in APPROVING_PERMISSIONS
 
     reviews = github.paginate(f"pulls/{number}/reviews")
     states = latest_reviews(reviews, author)
@@ -1996,7 +1993,6 @@ def run_automerge(args):
         return 0
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com")
-    maintainers = set(review_rules(rules)["maintainers"])
     rows, failed = [], 0
     for name in config["repositories"]:
         github = GitHub(token, f"{args.owner}/{name}", api_url)
@@ -2013,8 +2009,7 @@ def run_automerge(args):
                 permissions[login] = strict_permission(github, login) in APPROVING_PERMISSIONS
             return permissions[login]
 
-        def may_approve(login):
-            return login in maintainers or has_write(login)
+        may_approve = has_write
 
         for pull_request in pulls:
             if TIER_LABELS["T0"] not in {label["name"] for label in pull_request.get("labels", [])}:

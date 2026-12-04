@@ -903,15 +903,13 @@ docs/** @micronaut-projects/docs
 
     def test_global_review_rules(self):
         policy = rt.review_rules(EMPTY)
-        self.assertEqual(len(policy["maintainers"]), 5)
+        self.assertNotIn("maintainers", policy)
         self.assertFalse(policy["enforce"])
         self.assertTrue(rt.review_rules(rt.merge_rules(EMPTY, {"review": {"enforce": True}}))["enforce"])
 
     def test_invalid_review_rules(self):
         with self.assertRaises(ValueError):
             rt.review_rules({"review": {"enforce": "yes"}})
-        with self.assertRaises(ValueError):
-            rt.review_rules({"review": {"maintainers": "sdelamo"}})
 
     def test_last_matching_codeowners_pattern_wins(self):
         self.assertEqual(rt.owners_of("inject/src/main/java/A.java", self.CODEOWNERS), ["graemerocher", "dstepanov"])
@@ -1433,6 +1431,14 @@ class RunReviewTest(unittest.TestCase):
                                   ["a/src/main/A.java"])
         self.assertEqual(self.run_review(github, enforce=True), 1)
         self.assertEqual(len(github.posts), 1)
+
+    def test_approval_counts_by_write_access_alone(self):
+        # Nobody's approval counts by name: someone who lost write access no longer approves.
+        pull = {"user": {"login": "x"}, "requested_reviewers": [{"login": "y"}], "requested_teams": [],
+                "head": {"sha": HEAD}}
+        github = FakeReviewGitHub(pull, [ai_review(), {"user": {"login": "graemerocher"}, "state": "APPROVED"}],
+                                  ["a/src/main/A.java"])
+        self.assertEqual(self.run_review(github, enforce=True), 1)
 
     def test_reader_approval_does_not_count(self):
         github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [], "requested_teams": []},

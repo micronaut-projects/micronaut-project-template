@@ -255,8 +255,8 @@ Pull requests labelled with one of `[review] skip_ai_labels` (`type: merge-up`) 
 exclude the label, and the check does not wait for its pass. They still need the people's reviews their tier asks for.
 Add the label when you open a merge-up, so the AI reviewer never starts on it.
 
-A maintainer is anyone in `[review] maintainers`, or anyone with write access to the repo. The list is in the global
-rules, and a repo's own rules can replace it. A change
+A maintainer is anyone with write access to the repo, as GitHub reports it; when GitHub cannot say, the approval does
+not count. A change
 request from a maintainer blocks every tier until it is dismissed or followed by an approval.
 
 People are asked last, so that nobody is notified about a pull request that is not ready for them. `request-reviewers.yml`
