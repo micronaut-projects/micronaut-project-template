@@ -255,7 +255,7 @@ A maintainer is anyone in `[review] maintainers`, or anyone with write access to
 rules, and a repo's own rules can replace it. A change
 request from a maintainer blocks every tier until it is dismissed or followed by an approval. People are asked last. Once the AI
 review of the latest commit is in without a change request (on the AI reviewer's own pull requests, once its check
-passed), and nobody has been asked yet, the check requests the `[review] team` (micronaut-projects/maintainers) on T1
+passed), and nobody has been asked yet, the check requests the `[review] team` (micronaut-projects/reviewers) on T1
 and T2 pull requests. The team's GitHub auto-assignment then picks one member by load, never the author. T0 asks nobody.
 GitHub requests code owners by itself when a pull request is ready, so a T2 pull request in a repo with `CODEOWNERS`
 goes to its owners, and the team is not asked on top. On pull requests from forks the review event's token is read-only,

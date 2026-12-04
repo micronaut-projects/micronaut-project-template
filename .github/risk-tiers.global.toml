@@ -115,7 +115,7 @@ question = "Asks how to use Micronaut or for help with an application, rather th
 [review]
 # The team the review-policy check asks to review T1 and T2 pull requests that nobody has been asked to review, once the
 # AI review is done. The team's GitHub auto-assignment picks one member, never the author. Code owners GitHub asks itself.
-team = "maintainers"
+team = "reviewers"
 # Maintainers: their approval always counts; anyone else's counts when they have write access.
 maintainers = ["alvarosanchez", "dstepanov", "graemerocher", "sdelamo", "yawkat"]
 # Whether the review-policy check fails until a pull request has the reviews its tier needs, and requests them. A
