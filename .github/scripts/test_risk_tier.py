@@ -1317,14 +1317,14 @@ class RunReviewTest(unittest.TestCase):
         for state in ("APPROVED", "COMMENTED"):
             github = FakeReviewGitHub(dict(pull), [ai_review(state=state)], ["a/src/main/A.java"])
             self.assertEqual(self.run_review(github, enforce=True), 1)
-            self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["maintainers"]})])
+            self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["reviewers"]})])
 
     def test_requests_the_team_when_the_ai_review_gives_up_after_an_earlier_approval(self):
         pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
         reviews = [ai_review(commit="older"), ai_review("COMMENTED", body="AI review could not finish: timed out")]
         github = FakeReviewGitHub(dict(pull), reviews, ["a/src/main/A.java"])
         self.assertEqual(self.run_review(github, enforce=True), 1)
-        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["maintainers"]})])
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["reviewers"]})])
         # A reply in a review thread on the new head is not a verdict and asks nobody.
         reviews = [ai_review(commit="older"), ai_review("COMMENTED", body="Thanks, that answers it.")]
         github = FakeReviewGitHub(dict(pull), reviews, ["a/src/main/A.java"])
@@ -1343,7 +1343,7 @@ class RunReviewTest(unittest.TestCase):
         github = FakeReviewGitHub(dict(pull), [ai_review()], ["README.md"])
         self.run_review(github, enforce=True, tier="T0")
         self.assertEqual(github.posts, [])
-        github = FakeReviewGitHub(dict(pull, requested_teams=[{"slug": "maintainers"}]), [ai_review()], ["a/A.java"])
+        github = FakeReviewGitHub(dict(pull, requested_teams=[{"slug": "reviewers"}]), [ai_review()], ["a/A.java"])
         self.run_review(github, enforce=True)
         self.assertEqual(github.posts, [])
 
@@ -1352,7 +1352,7 @@ class RunReviewTest(unittest.TestCase):
                 "head": {"sha": HEAD}}
         github = FakeReviewGitHub(pull, [], ["build.gradle"])
         self.run_review(github, enforce=True)
-        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["maintainers"]})])
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["reviewers"]})])
 
     def test_no_request_when_someone_is_asked(self):
         github = FakeReviewGitHub({"user": {"login": "x"}, "requested_reviewers": [{"login": "yawkat"}],
