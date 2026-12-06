@@ -198,6 +198,11 @@
     "description": "A small improvement to an existing feature"
   },
   {
+    "name": "type: merge-up",
+    "color": "c5def5",
+    "description": "Merges a maintenance branch up into a newer one; skips the AI review"
+  },
+  {
     "name": "type: question",
     "color": "d876e3",
     "description": "Asks how to use something rather than reporting a problem",

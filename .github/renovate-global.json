@@ -81,6 +81,13 @@
       "groupSlug": "micronaut-dependencies"
     },
     {
+      "description": "micronaut-build gets a pull request of its own, outside the Micronaut dependencies group, so that build tooling fixes reach every repository without waiting for the BOM updates. Patches get their own pull request, so a pending minor upgrade does not hold them back, and merge themselves like other stable patches.",
+      "matchPackageNames": ["/^io\\.micronaut\\.build\\./"],
+      "groupName": "micronaut-build",
+      "groupSlug": "micronaut-build",
+      "separateMinorPatch": true
+    },
+    {
       "description": "The npm packages of the TypeScript tests, which .github/typescript/package.json pins and its lock pins by checksum: one pull request for all of them, of exact versions a week old, that never merges itself, since a release of a JavaScript package that breaks the tests is as likely in a patch as in a major. New major versions wait for approval on the dependency dashboard, and then come together in a second grouped pull request, apart from the minor and patch updates",
       "matchManagers": ["npm"],
       "matchFileNames": [".github/typescript/**"],

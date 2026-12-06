@@ -187,6 +187,10 @@ jobs:
           rm -f target/.github/workflows/release-notes.yml
           rm -f target/.github/workflows/dependency-update.yml
           rm -f target/.github/workflows/sonarqube.yml
+          # The Cliponaut app runs the review automation from webhooks, without Actions runners.
+          rm -f target/.github/workflows/risk-tier.yml
+          rm -f target/.github/workflows/review-policy.yml
+          rm -f target/.github/workflows/issue-type.yml
       - name: Copy files from source to target branches
         run: |
           while IFS= read -r file; do
@@ -207,6 +211,7 @@ jobs:
             .github/scripts/vulnerability-audit.sh
             .github/scripts/vulnerability-audit-filter.py
             .github/scripts/risk-tier.py
+            .github/scripts/python-graalvm-version.py
             .github/ISSUE_TEMPLATE/bug_report.yaml
             .github/ISSUE_TEMPLATE/config.yml
             .github/ISSUE_TEMPLATE/new_feature.yaml
@@ -239,7 +244,7 @@ jobs:
       - name: Sleep for 3 minutes to avoid rate limiting
         run: sleep 180s
         shell: bash
-      # sync-automerge.yml merges the pull request once its checks pass.
+      # The Cliponaut app merges the pull request once its checks pass.
       - name: Create Pull Request - ${{ steps.branch.outputs.branch }}
         id: cpr
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8

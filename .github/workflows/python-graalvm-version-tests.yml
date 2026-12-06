@@ -1,0 +1,30 @@
+name: Python CI GraalVM version tests
+# Runs the unit tests of .github/scripts/python-graalvm-version.py, which python.yml uses to pick the GraalVM of the
+# repository's GraalPy line. python.yml skips the template itself, so only these tests run the script before it
+# syncs to other repositories. Only the template runs them: neither this workflow nor the test file is synced.
+on:
+  push:
+    paths:
+      - ".github/workflows/python-graalvm-version-tests.yml"
+      - ".github/workflows/python.yml"
+      - ".github/scripts/python-graalvm-version.py"
+      - ".github/scripts/test_python_graalvm_version.py"
+  pull_request:
+    paths:
+      - ".github/workflows/python-graalvm-version-tests.yml"
+      - ".github/workflows/python.yml"
+      - ".github/scripts/python-graalvm-version.py"
+      - ".github/scripts/test_python_graalvm_version.py"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.repository == 'micronaut-projects/micronaut-project-template'
+    runs-on: ubuntu-latest
+    steps:
+      - name: "📥 Checkout repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: "🧪 Run the tests"
+        run: python3 .github/scripts/test_python_graalvm_version.py -v

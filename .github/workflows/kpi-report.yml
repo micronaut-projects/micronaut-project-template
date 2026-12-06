@@ -1,0 +1,51 @@
+name: KPI 2 report
+# Measures KPI 2 every Monday for the week before: of the merged pull requests the AI reviewer reviewed, the share where
+# people found a correctness defect after the AI pass, overall and per risk tier. The numbers are in the job summary
+# and each pull request's result in the kpi2 artifact. See "KPI 2" in MAINTAINING.md. Only the template runs it: it is
+# not synced.
+on:
+  workflow_dispatch:
+    inputs:
+      since:
+        description: First merge date, YYYY-MM-DD (default 7 days ago)
+        required: false
+      until:
+        description: Last merge date, YYYY-MM-DD (default yesterday)
+        required: false
+  schedule:
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  kpi2:
+    if: github.repository == 'micronaut-projects/micronaut-project-template'
+    runs-on: ubuntu-latest
+    steps:
+      - name: "📥 Checkout the script and the global rules"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/risk-tier.py
+            .github/risk-tiers.global.toml
+          sparse-checkout-cone-mode: false
+      - name: "📊 Measure KPI 2"
+        env:
+          # micronaut-build's token reads the pull requests of every repository.
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+          SINCE: ${{ inputs.since }}
+          UNTIL: ${{ inputs.until }}
+        run: |
+          python3 .github/scripts/risk-tier.py --rules .github/risk-tiers.global.toml kpi2 \
+            --since "${SINCE:-$(date -u -d '7 days ago' +%F)}" --until "${UNTIL:-$(date -u -d 'yesterday' +%F)}" \
+            --output kpi2.json
+      - name: "📦 Keep each pull request's result"
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: kpi2
+          path: kpi2.json
+          if-no-files-found: ignore
