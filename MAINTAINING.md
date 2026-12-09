@@ -177,16 +177,30 @@ A row that still lists several options, or is missing, counts as not declared.
 
   Jev can raise the tier the path rules give, but not lower it: main sources stay at least T1 whatever it answers.
   Anyone who can label may relabel a pull request to a higher tier. Only people with write access may relabel it
-  lower, and never below T2 when it touches the paths above.
+  lower, and never below the T2 floor of the AI reviewer's tier (below) when it touches those paths.
 
   Prefer `src/main` globs over whole module directories, since a test change under a T2 path also becomes T2.
   `python3 .github/scripts/risk-tier.py replay <owner/repo> --since <date>` classifies past pull requests without
   labelling them (pass `--repository-rules` for a rules file that is not checked out), and `--rules-only` uses the
   path rules instead of Jev, to compare.
 
-  The labels are the classification of record, and Jev's tier is only a first guess. The AI reviewer double-checks
-  it, and to reclassify a pull request the reviewer or a maintainer just relabels it, up or down. The workflow keeps
-  any `risk-tier:` or `ai-use:` label that someone else added and only replaces its own.
+  The path rules and Jev only give a provisional tier. The AI reviewer, which reads the whole diff, sets the final
+  one: when it approves a commit, its review carries the tier it assessed (an `<!-- ai-risk-tier: T0; reason: ... -->`
+  marker the Cliponaut app writes), and the app reclassifies the pull request with it, up or down, before the review
+  policy asks anyone. It never goes below a floor:
+
+  * T2 for the tier rules and classifier, `.github/workflows/**`, `.github/actions/**`, `.github/scripts/**`,
+    `CODEOWNERS`, `.github/renovate-global.json`, `gradle/wrapper/**` and `gradlew*`, for a T2 label such as
+    `type: breaking`, and for "API or behaviour change: yes";
+  * T1 for the repository's own T2 `paths` and the paths of `[[review.owners]]`, so a maintainer still approves, and
+    for authors without write access;
+  * T0 otherwise, `buildSrc/**` and `settings.gradle*` included. T0 auto-merge still skips those files, so a person
+    merges such a pull request.
+
+  The assessment holds only while the AI reviewer's last verdict approves the head commit: a change request, a dismissed
+  approval or a push with new changes brings back the provisional tier until the next approval. The risk-tier check
+  says who changed the tier, from what, and why. A maintainer's relabel still wins over the AI reviewer's tier. The
+  workflow keeps any `risk-tier:` or `ai-use:` label that someone else added and only replaces its own.
 
   The same Jev request also picks the pull request's `type:` label, so typing costs no extra call. Jev chooses
   among the `[types.criteria]` of the global rules (`bug`, `improvement`, `enhancement`, `docs`,
