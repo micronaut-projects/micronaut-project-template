@@ -7,9 +7,9 @@
     "type: dependency-upgrade"
   ],
   "schedule": [
-    "* 0-3 1 * *"
+    "* * * * 1"
   ],
-  "prHourlyLimit": 1,
+  "prHourlyLimit": 2,
   "prConcurrentLimit": 20,
   "timezone": "Europe/Prague",
   "platformAutomerge": false,
