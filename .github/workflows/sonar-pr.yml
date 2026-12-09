@@ -45,9 +45,7 @@ permissions:
 jobs:
   # Validation and pull request resolution are kept in their own job so that a
   # refusal stops the run outright: a step cannot skip the rest of its job, so
-  # gating inline would let a rejected trigger fall through to the analysis. Only
-  # people with write access can dispatch a workflow, and the app dispatches only
-  # for commenters with write access.
+  # gating inline would let a rejected trigger fall through to the analysis.
   authorize:
     name: "authorize"
     if: github.repository != 'micronaut-projects/micronaut-project-template'
@@ -64,7 +62,7 @@ jobs:
       SONAR_TOKEN_AVAILABLE: ${{ secrets.SONAR_TOKEN != '' }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PR_NUMBER: ${{ inputs.pr }}
-      REQUESTED_BY: ${{ inputs.requested_by || github.actor }}
+      REQUESTED_BY: ${{ inputs.requested_by }}
     steps:
       - name: "❓ Check the inputs"
         id: command
@@ -103,6 +101,33 @@ jobs:
           echo "proceed=true" >> "$GITHUB_OUTPUT"
           echo "requested_sha=${requested_sha}" >> "$GITHUB_OUTPUT"
 
+      # Whoever dispatches needs write access. When the Cliponaut app dispatches for a
+      # /sonar comment, the commenter it names needs it instead; any other dispatcher
+      # is checked itself, whatever requested_by says. A non-collaborator makes this
+      # endpoint answer 404, so the exit code is inspected before the value.
+      - name: "🔐 Verify the requester has write access"
+        run: |
+          requester="$GITHUB_ACTOR"
+          if [ "$GITHUB_ACTOR" = "cliponaut[bot]" ]; then
+            if [ -z "$REQUESTED_BY" ]; then
+              echo "::error::The Cliponaut app dispatched this run without naming who asked for it."
+              exit 1
+            fi
+            requester="$REQUESTED_BY"
+          fi
+          if ! permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${requester}/permission" -q '.permission' 2>"${RUNNER_TEMP}/perm.err"); then
+            echo "::error::Unable to determine ${requester}'s permission on ${GITHUB_REPOSITORY}; they are most likely not a collaborator. $(cat "${RUNNER_TEMP}/perm.err")"
+            exit 1
+          fi
+          echo "${requester} has '${permission}' permission"
+          case "$permission" in
+            admin|write) ;;
+            *)
+              echo "::error::${requester} has '${permission}' permission on ${GITHUB_REPOSITORY}; running Sonar requires write access."
+              exit 1
+              ;;
+          esac
+
       - name: "🔎 Resolve the pull request"
         id: pr
         env:
@@ -139,7 +164,10 @@ jobs:
             echo "| Head branch | \`$(jq -r '.headRefName' "${RUNNER_TEMP}/pr.json")\` |"
             echo "| Base branch | \`$(jq -r '.baseRefName' "${RUNNER_TEMP}/pr.json")\` |"
             echo "| From a fork | $(jq -r '.isCrossRepository' "${RUNNER_TEMP}/pr.json") |"
-            echo "| Requested by | @${REQUESTED_BY} |"
+            echo "| Dispatched by | @${GITHUB_ACTOR} |"
+            if [ "$GITHUB_ACTOR" = "cliponaut[bot]" ]; then
+              echo "| Requested by | @${REQUESTED_BY} (/sonar comment) |"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   sonar:
