@@ -61,6 +61,12 @@ The pull request template asks you to declare whether and how you used AI, the r
 changes public API or behaviour. See [Risk tiers and AI disclosure](MAINTAINING.md#risk-tiers-and-ai-disclosure) for
 what each value means. If you are not sure, leave the declaration as it is and a maintainer will fill it in.
 
+Do not request reviewers, and open the pull request ready for review rather than as a draft. The Cliponaut app asks
+people to review once every check has passed and the AI review approved the latest commit: the owners of the files for
+high-risk (T2) changes, otherwise one member of the reviewers team. Low-risk (T0) changes need no person's review. Asking
+earlier notifies people about work that is not ready for them. See
+[Risk tiers and AI disclosure](MAINTAINING.md#risk-tiers-and-ai-disclosure) for the details.
+
 ## Merging a pull request
 
 Before we merge a PR into a module's `master` branch, we have to consider:
