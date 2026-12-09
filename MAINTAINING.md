@@ -257,7 +257,8 @@ A maintainer is anyone with write access to the repo, as GitHub reports it; when
 not count. A change
 request from a maintainer blocks every tier until it is dismissed or followed by an approval.
 
-People are asked last, so that nobody is notified about a pull request that is not ready for them. The review-policy
+People are asked last, so that nobody is notified about a pull request that is not ready for them. Nobody requests
+reviewers by hand, maintainers included: a manual request skips this wait, and the check then asks nobody else. The review-policy
 check asks once every check on the head commit has passed (CI, Sonar's quality gate and the CLA included; the
 `review-policy` check aside), the checks the branch requires have reported, and, on pull requests from branches of the
 repo, the checks in `[review] wait_for_checks` (Sonar, which reports after CI) have too, and the AI review of that
