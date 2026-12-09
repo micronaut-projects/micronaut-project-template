@@ -134,9 +134,10 @@ wait_for_checks = ["SonarCloud Code Analysis"]
 
 [automerge]
 # T0 pull requests in these repositories merge themselves, without a person's review, once an AI reviewer of [review]
-# has approved their head commit and every check on it has passed. The Cliponaut app runs it. Only the
-# template's copy counts: a repository's own rules cannot add itself.
-repositories = ["micronaut-core", "micronaut-data", "micronaut-security", "micronaut-serialization"]
+# has approved their head commit and every check on it has passed. The Cliponaut app runs it. Names or shell-style
+# patterns: "*" is every repository of the organisation. Only the template's copy counts: a repository's own rules
+# cannot change it.
+repositories = ["*"]
 merge_method = "squash"
 
 [kpi]

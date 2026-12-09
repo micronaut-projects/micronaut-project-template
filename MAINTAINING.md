@@ -296,9 +296,9 @@ tier itself, and the pull request is not blocked on the AI use field.
 
 #### T0 auto-merge
 
-When a pull request's checks finish, the Cliponaut app merges it if it is a T0 pull request of the repos listed under
-`[automerge] repositories` in `.github/risk-tiers.global.toml`: core, data, security and serialization for now. Only
-the template's list counts, so a repo cannot add itself. A pull request merges, squashed, when:
+When a pull request's checks finish, the Cliponaut app merges it if it is a T0 pull request of a repo that
+`[automerge] repositories` in `.github/risk-tiers.global.toml` lists, by name or shell-style pattern: `"*"`, every
+repo of the organisation. Only the template's list counts, so a repo cannot change it. A pull request merges, squashed, when:
 
 * its only tier label is `risk-tier: T0`, added by the risk-tier check or by a maintainer other than the author, and
   it is not a draft;
