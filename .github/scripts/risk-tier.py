@@ -85,6 +85,7 @@ Only the Python standard library (3.11 or later, for tomllib) is used.
 """
 import argparse
 import calendar
+import fnmatch
 import hashlib
 import io
 import itertools
@@ -2045,6 +2046,15 @@ def required_checks(github, branch):
     return required
 
 
+GLOB_CHARACTERS = set("*?[")
+
+
+def automerge_repository(name, patterns):
+    """Whether ``[automerge] repositories`` lists a repository: by name, or by a shell-style pattern such as ``*``,
+    which lists every repository of the organisation."""
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+
+
 def run_automerge(args):
     """Merges the T0 pull requests of the [automerge] repositories that t0_merge_verdict lets through. Only the
     global rules count, so a repository cannot add itself."""
@@ -2058,12 +2068,20 @@ def run_automerge(args):
     rows, failed = [], 0
     if bool(args.repository) != bool(args.number):
         raise SystemExit("--repository and --number go together")
-    repositories = config["repositories"]
+    patterns = config["repositories"]
     if args.repository:
         # One pull request, as the Cliponaut app asks when its checks finish. Only listed repositories still count.
-        repositories = [name for name in repositories if name == args.repository]
+        repositories = [args.repository] if automerge_repository(args.repository, patterns) else []
         if not repositories:
             rows.append((f"{args.repository}#{args.number}", "skipped: the repository is not in [automerge]"))
+    elif any(GLOB_CHARACTERS & set(pattern) for pattern in patterns):
+        # Every public, active repository of the organisation that a pattern matches.
+        listing = GitHub(token, f"{args.owner}/.github", api_url)
+        found = listing.paginate(f"{api_url}/orgs/{urllib.parse.quote(args.owner)}/repos?type=public")
+        repositories = sorted(repo["name"] for repo in found
+                              if not repo.get("archived") and automerge_repository(repo["name"], patterns))
+    else:
+        repositories = list(patterns)
     for name in repositories:
         github = GitHub(token, f"{args.owner}/{name}", api_url)
         try:

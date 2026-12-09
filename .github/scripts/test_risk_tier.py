@@ -1920,7 +1920,7 @@ class AutomergeTest(unittest.TestCase):
         self.assertEqual(self.verdict(runs=runs, statuses=[{"context": "license/cla", "state": "success"}])[0], "skip")
 
     def test_rules_have_pilot_repositories(self):
-        self.assertIn("micronaut-core", EMPTY["automerge"]["repositories"])
+        self.assertEqual(EMPTY["automerge"]["repositories"], ["*"])
         self.assertEqual(EMPTY["automerge"]["merge_method"], "squash")
 
     def test_invalid_automerge_rules_fail(self):
@@ -1994,6 +1994,10 @@ class AutomergeTest(unittest.TestCase):
                          ("waiting", "review-policy not reported yet"))
 
 
+ORG_REPOSITORIES = [{"name": "micronaut-core"}, {"name": "micronaut-views"}, {"name": "micronaut-old", "archived": True}]
+ORG_ACTIVE = 2
+
+
 class FakeAutomergeGitHub:
     def __init__(self, pulls, reviews, runs, files=("docs/a.adoc",), merge_error=None, classic=("Java CI passed",),
                  run_pages=1, statuses=(), permission_error=None, fresh=None):
@@ -2009,6 +2013,8 @@ class FakeAutomergeGitHub:
         return False
 
     def paginate(self, path):
+        if "/orgs/" in path:
+            return ORG_REPOSITORIES
         if path.startswith("pulls?"):
             return self.pulls
         if path.endswith("/reviews"):
@@ -2049,6 +2055,14 @@ class FakeAutomergeGitHub:
         return "write" if login == "committer" else "read"
 
 
+class AutomergeRepositoryTest(unittest.TestCase):
+    def test_names_and_patterns(self):
+        self.assertTrue(rt.automerge_repository("micronaut-views", ["*"]))
+        self.assertTrue(rt.automerge_repository("micronaut-core", ["micronaut-core"]))
+        self.assertFalse(rt.automerge_repository("micronaut-views", ["micronaut-core", "micronaut-data*"]))
+        self.assertTrue(rt.automerge_repository("micronaut-data-security", ["micronaut-data*"]))
+
+
 class RunAutomergeTest(unittest.TestCase):
     def run_automerge(self, github, dry_run=False, extra=()):
         original, rt.GitHub = rt.GitHub, lambda *args: github
@@ -2066,7 +2080,7 @@ class RunAutomergeTest(unittest.TestCase):
         github = FakeAutomergeGitHub([t0_pull(), t0_pull(labels=("risk-tier: T1",))], [ai_review()],
                                      GREEN + passed("Java CI passed"))
         self.assertEqual(self.run_automerge(github), 0)
-        self.assertEqual(len(github.merges), len(EMPTY["automerge"]["repositories"]))
+        self.assertEqual(len(github.merges), ORG_ACTIVE)
         self.assertEqual(github.merges[0], ("pulls/7/merge", {"sha": HEAD, "merge_method": "squash"}))
 
     def test_one_pull_request_of_one_listed_repository(self):
@@ -2076,7 +2090,7 @@ class RunAutomergeTest(unittest.TestCase):
         self.assertEqual(github.merges, [("pulls/7/merge", {"sha": HEAD, "merge_method": "squash"})])
         github = FakeAutomergeGitHub([pull], [ai_review()], GREEN + passed("Java CI passed"))
         self.assertEqual(self.run_automerge(github, extra=["--repository", "micronaut-views", "--number", "7"]), 0)
-        self.assertEqual(github.merges, [])
+        self.assertEqual(github.merges, [("pulls/7/merge", {"sha": HEAD, "merge_method": "squash"})])
         github = FakeAutomergeGitHub([dict(pull, state="closed")], [ai_review()], GREEN + passed("Java CI passed"))
         self.assertEqual(self.run_automerge(github, extra=["--repository", "micronaut-core", "--number", "7"]), 0)
         self.assertEqual(github.merges, [])
@@ -2087,7 +2101,7 @@ class RunAutomergeTest(unittest.TestCase):
         self.assertEqual(github.merges, [])
         github = FakeAutomergeGitHub([t0_pull()], [ai_review()], GREEN, classic=None)
         self.assertEqual(self.run_automerge(github), 0)
-        self.assertEqual(len(github.merges), len(EMPTY["automerge"]["repositories"]))
+        self.assertEqual(len(github.merges), ORG_ACTIVE)
 
     def test_reads_every_page_of_check_runs(self):
         runs = GREEN + passed("Java CI passed") + [{"id": 99, "name": "native", "status": "completed",
