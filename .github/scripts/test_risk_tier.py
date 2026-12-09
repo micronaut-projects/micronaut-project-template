@@ -449,6 +449,86 @@ class ComputeTest(unittest.TestCase):
         self.assertFalse(rt.compute(["a/src/main/A.java"], set(), "", EMPTY)["declared_too_low"])
 
 
+AI = ["cliponaut[bot]"]
+
+
+def tier_review(state, commit="head", body="", login="cliponaut[bot]"):
+    return {"user": {"login": login}, "state": state, "commit_id": commit, "body": body}
+
+
+def tier_marker(tier, reason=None):
+    return f"Looks good.\n\n<!-- ai-risk-tier: {tier}" + (f"; reason: {reason}" if reason else "") + " -->"
+
+
+class AiTierTest(unittest.TestCase):
+    def test_assessment_from_approval_of_head(self):
+        reviews = [tier_review("APPROVED", body=tier_marker("T0", "renames the Develocity server URL"))]
+        self.assertEqual(rt.ai_tier_assessment(reviews, AI, "head"),
+                         {"tier": "T0", "reason": "renames the Develocity server URL", "commit": "head"})
+
+    def test_no_assessment_without_marker_or_approval(self):
+        self.assertIsNone(rt.ai_tier_assessment([tier_review("APPROVED", body="ok")], AI, "head"))
+        self.assertIsNone(rt.ai_tier_assessment([tier_review("CHANGES_REQUESTED", body=tier_marker("T0"))], AI, "head"))
+
+    def test_later_change_request_takes_it_back(self):
+        reviews = [tier_review("APPROVED", body=tier_marker("T0")), tier_review("CHANGES_REQUESTED")]
+        self.assertIsNone(rt.ai_tier_assessment(reviews, AI, "head"))
+
+    def test_push_takes_it_back_unless_same_changes(self):
+        reviews = [tier_review("APPROVED", commit="old", body=tier_marker("T0"))]
+        self.assertIsNone(rt.ai_tier_assessment(reviews, AI, "head"))
+        self.assertEqual(rt.ai_tier_assessment(reviews, AI, "head", lambda commit: commit == "old")["tier"], "T0")
+
+    def test_marker_of_anyone_else_is_ignored(self):
+        reviews = [tier_review("APPROVED", body=tier_marker("T0"), login="mallory")]
+        self.assertIsNone(rt.ai_tier_assessment(reviews, AI, "head"))
+
+    def lowered(self, paths, assessed="T0", labels=(), declared=None, rules=EMPTY, may_write=True, jev_answer=None):
+        result = rt.compute(paths, set(labels), declared or "", rules, jev_answer or jev("T2", t2=0.9))
+        return rt.apply_ai_tier(result, {"tier": assessed, "reason": "trivial", "commit": "abcdef123"}, paths,
+                                set(labels), rules, may_write)
+
+    def test_lowers_build_logic_to_t0(self):
+        result = self.lowered(["settings.gradle.kts", "plugins/src/main/java/Develocity.java"])
+        self.assertEqual((result["tier"], result["provisional"]), ("T0", "T2"))
+        self.assertIn("lowered from T2 to T0 by the AI review of abcdef1: trivial", result["reasons"])
+
+    def test_never_below_t2_for_ci_and_classifier(self):
+        for path in (".github/workflows/gradle.yml", ".github/risk-tiers.toml", "gradle/wrapper/gradle-wrapper.jar",
+                     "gradlew"):
+            result = self.lowered([path, "README.md"])
+            self.assertEqual(result["tier"], "T2", path)
+            self.assertNotIn("provisional", result)
+
+    def test_never_below_t2_for_breaking_or_declared_change(self):
+        self.assertEqual(self.lowered(["a/src/main/A.java"], labels={"type: breaking"})["tier"], "T2")
+        self.assertEqual(self.lowered(["a/src/main/A.java"], declared=body(api="yes", tier="T2"))["tier"], "T2")
+
+    def test_repository_areas_and_owners_floor_at_t1(self):
+        self.assertEqual(self.lowered(["inject/src/main/java/A.java"], rules=CORE)["tier"], "T1")
+        owners = rt.merge_rules(EMPTY, {"review": {"owners": [{"paths": ["security/**"], "owners": ["@a"]}]}})
+        result = self.lowered(["security/src/main/A.java"], rules=owners)
+        self.assertEqual(result["tier"], "T1")
+        self.assertIn("no lower than T1", result["reasons"][-1])
+
+    def test_authors_without_write_access_floor_at_t1(self):
+        self.assertEqual(self.lowered(["a/src/main/A.java"], may_write=False)["tier"], "T1")
+
+    def test_raises(self):
+        result = self.lowered(["a/src/main/A.java"], assessed="T2", jev_answer=jev("T0", t0=0.9))
+        self.assertEqual((result["tier"], result["provisional"]), ("T2", "T1"))
+        self.assertTrue(result["reasons"][-1].startswith("raised from T1 to T2"))
+
+    def test_maintainer_relabel_still_wins(self):
+        result = self.lowered(["a/src/main/A.java"])
+        rt.apply_override(result, "T1", ["a/src/main/A.java"])
+        self.assertEqual(result["tier"], "T1")
+
+    def test_review_events_change_nothing_jev_reads(self):
+        self.assertTrue(rt.input_unchanged({"action": "submitted", "review": {}}, EMPTY))
+        self.assertTrue(rt.input_unchanged({"action": "edited", "review": {}, "changes": {"body": {}}}, EMPTY))
+
+
 def jev(choice, t0=0.0, t1=0.0, t2=0.0, confidence=0.9):
     return {"choice": choice, "probabilities": {"T0": t0, "T1": t1, "T2": t2}, "confidence": confidence,
             "model": "jev-test"}
@@ -2260,6 +2340,93 @@ class RunKpi2Test(unittest.TestCase):
         self.assertEqual(asked, [])
         self.assertFalse(results[0]["finding"])
 
+
+
+class FakeEventGitHub:
+    def __init__(self, reviews, author_permission="write"):
+        self.reviews, self.author_permission = reviews, author_permission
+        self.added, self.removed = [], []
+
+    def events(self, number):
+        return []
+
+    def paginate(self, path):
+        return self.reviews if path.endswith("/reviews") else []
+
+    def changed_files(self, number):
+        return [{"filename": "settings.gradle.kts"}, {"filename": "plugins/src/main/java/Develocity.java"}]
+
+    def permission(self, login):
+        return self.author_permission
+
+    def same_changes(self, reviewed, head, base):
+        return False
+
+    def label_exists(self, name):
+        return True
+
+    def add_label(self, number, name):
+        self.added.append(name)
+
+    def remove_label(self, number, name):
+        self.removed.append(name)
+
+
+class RunEventAiTierTest(unittest.TestCase):
+    def run_event(self, github, state):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            pull_request = {"number": 7, "title": "Develocity server rename", "body": "", "user": {"login": "sdelamo"},
+                            "head": {"sha": "head"}, "base": {"ref": "8.3.x"},
+                            "labels": [{"name": "risk-tier: T2"}]}
+            event_path = os.path.join(directory, "event.json")
+            with open(event_path, "w") as event_file:
+                json.dump({"action": "submitted", "review": {}, "pull_request": pull_request}, event_file)
+            state_dir = os.path.join(directory, "state")
+            os.makedirs(state_dir)
+            with open(os.path.join(state_dir, "state.json"), "w") as state_file:
+                json.dump(state, state_file)
+            result_path = os.path.join(directory, "result.json")
+            original, rt.GitHub = rt.GitHub, lambda *args: github
+            environment = dict(os.environ)
+            os.environ.update({"GITHUB_EVENT_PATH": event_path, "GITHUB_REPOSITORY": "micronaut-projects/x",
+                               "RISK_TIER_STATE": state_dir, "RISK_TIER_RESULT": result_path,
+                               "RISK_TIER_ACTOR": "cliponaut[bot]"})
+            for name in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT", "GITHUB_ACTIONS"):
+                os.environ.pop(name, None)
+            try:
+                code = rt.main(["--rules", _GLOBAL, "event"])
+                with open(os.path.join(state_dir, "state.json")) as state_file:
+                    saved = json.load(state_file)
+                with open(result_path) as result_file:
+                    outcome = json.load(result_file)
+                return code, saved, outcome
+            finally:
+                rt.GitHub = original
+                os.environ.clear()
+                os.environ.update(environment)
+
+    STATE = None
+
+    def cached(self):
+        files = [{"filename": "settings.gradle.kts"}, {"filename": "plugins/src/main/java/Develocity.java"}]
+        pull_request = {"title": "Develocity server rename", "body": ""}
+        return {"fingerprint": rt.fingerprint(pull_request, files, EMPTY), "answer": jev("T1", t1=0.47, t2=0.34)}
+
+    def test_ai_approval_lowers_to_t0_and_is_remembered(self):
+        github = FakeEventGitHub([tier_review("APPROVED", body=tier_marker("T0", "only renames the server URL"))])
+        code, saved, outcome = self.run_event(github, self.cached())
+        self.assertEqual(code, 0)
+        self.assertEqual((github.added, github.removed), (["risk-tier: T0"], ["risk-tier: T2"]))
+        self.assertEqual(saved["ai"], {"tier": "T0", "provisional": "T2"})
+        self.assertIn("lowered from T2 to T0 by the AI review of head: only renames the server URL", outcome["summary"])
+
+    def test_without_ai_approval_the_classification_stands(self):
+        state = dict(self.cached(), ai={"tier": "T0", "provisional": "T2"})
+        github = FakeEventGitHub([tier_review("CHANGES_REQUESTED")])
+        code, saved, outcome = self.run_event(github, state)
+        self.assertEqual(github.added, [])
+        self.assertNotIn("ai", saved)
 
 if __name__ == "__main__":
     unittest.main()

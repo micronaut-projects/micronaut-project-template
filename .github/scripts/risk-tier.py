@@ -52,8 +52,10 @@ The script also reads the "Review declaration" of the pull request template, and
 ``risk-tier: T0``, ``T1`` or ``T2`` and ``ai-use: none``, ``assisted`` or ``agent-generated``. When the declared tier
 is lower than the classified one, the check fails.
 
-The labels are the classification of record. To reclassify a pull request, the AI reviewer or a maintainer relabels
-it. The script keeps a ``risk-tier:`` or ``ai-use:`` label that anyone other than this workflow added, in either
+The tier from the rules and Jev is provisional. When the AI reviewer approves the head commit, its review can carry
+the tier it assessed (AI_TIER_MARKER), which becomes the tier, never below ai_tier_floor (see apply_ai_tier).
+
+The labels are the classification of record. To reclassify a pull request, a maintainer relabels it. The script keeps a ``risk-tier:`` or ``ai-use:`` label that anyone other than this workflow added, in either
 direction, and only replaces the labels it added itself.
 
 It runs from a ``pull_request_target`` workflow, so it never checks out or runs pull request code: it reads the
@@ -179,6 +181,14 @@ SUPPLY_CHAIN_PATHS = [".github/workflows/**", ".github/actions/**", ".github/scr
                       "buildSrc/**", "gradle/wrapper/**", "gradlew", "gradlew.bat", "settings.gradle",
                       "settings.gradle.kts"]
 PROTECTED_PATHS = CLASSIFIER_PATHS + SUPPLY_CHAIN_PATHS
+# What the AI reviewer can never take below T2 (see apply_ai_tier): the classifier and what CI and releases run. Build
+# logic (buildSrc, settings.gradle) is left out: the AI reviewer reads its diff, and T0 automerge still skips every
+# PROTECTED_PATHS file, so a person merges such a change whatever its tier.
+AI_FIXED_T2_PATHS = CLASSIFIER_PATHS + [path for path in SUPPLY_CHAIN_PATHS
+                                        if path not in ("buildSrc/**", "settings.gradle", "settings.gradle.kts")]
+# How an AI reviewer's approving review carries the tier it assessed: the Cliponaut app writes this marker from its
+# review tool's arguments. Only reviews by [review] ai_reviewers are read, so nobody else can set it.
+AI_TIER_MARKER = re.compile(r"<!--\s*ai-risk-tier:\s*(T[012])\b(?:\s*;\s*reason:\s*(.*?))?\s*-->", re.DOTALL)
 MERGE_METHODS = ("merge", "squash", "rebase")
 # Check run conclusions that let a T0 pull request merge itself.
 PASSING_CONCLUSIONS = {"success", "neutral", "skipped"}
@@ -774,6 +784,9 @@ def input_unchanged(event, rules):
     """Whether this pull request event leaves everything Jev reads as it was. An ``edited`` event that changes only
     the base branch does; one that changes the title or the description does not, and neither does adding or removing
     a T2 label such as ``type: breaking``, since the last tier may rest on it."""
+    if "review" in event:
+        # A review of the pull request, which changes nothing Jev reads: it only brings the AI reviewer's tier.
+        return True
     action = event.get("action")
     if action == "edited":
         return not {"title", "body"} & set(event.get("changes") or {})
@@ -797,7 +810,7 @@ def workflow_tier(events, labels):
 def apply_override(result, tier_override, paths, may_lower=True):
     """Applies a tier label that someone other than this workflow set. Anyone who can label may raise the tier; only
     people with write access (``may_lower``) may lower it, and never below T2 for a pull request that changes the
-    rules, the classifier, workflows or build logic (PROTECTED_PATHS). Nothing that treats lower tiers more lightly,
+    rules, the classifier, workflows or the Gradle wrapper (AI_FIXED_T2_PATHS, the same floor as the AI reviewer's). Nothing that treats lower tiers more lightly,
     such as auto-merge, can then be reached by relabelling."""
     if not tier_override or tier_override == result["tier"]:
         return result
@@ -806,7 +819,7 @@ def apply_override(result, tier_override, paths, may_lower=True):
         result["reasons"].append(f"relabelled {tier_override}, which is ignored: only people with write access may "
                                  f"lower the tier")
         return result
-    if tier_override != "T2" and any(matches_any(path, PROTECTED_PATHS) for path in paths):
+    if tier_override != "T2" and any(matches_any(path, AI_FIXED_T2_PATHS) for path in paths):
         result["reasons"].append(f"relabelled {tier_override}, which is ignored: changes to the risk tier rules, "
                                  f"workflows or build logic are always T2")
         return result
@@ -815,6 +828,73 @@ def apply_override(result, tier_override, paths, may_lower=True):
     result["tier"] = tier_override
     declared = result["declaration"]["risk_tier"]
     result["declared_too_low"] = declared is not None and TIERS.index(declared) < TIERS.index(tier_override)
+    return result
+
+
+def ai_tier_assessment(reviews, ai_reviewers, head, same_changes=lambda commit: False):
+    """The tier the AI reviewer assessed for the head commit, as a dict with ``tier``, ``reason`` and ``commit``, or
+    None. It counts only when the AI reviewer's last verdict approves the head (see ai_review_state) and carries an
+    AI_TIER_MARKER: a request for changes, a dismissal or a push with other changes takes it back, and the tier falls
+    back to the classification until the next approval."""
+    ai = ai_review_state(reviews, ai_reviewers, head, same_changes)
+    if ai["state"] != "APPROVED" or not ai["reviewed"]:
+        return None
+    review = None
+    for candidate in reviews:
+        if (((candidate.get("user") or {}).get("login") or "").lower() in ai_reviewers
+                and candidate.get("state") in ("APPROVED", "CHANGES_REQUESTED")):
+            review = candidate
+    match = AI_TIER_MARKER.search((review or {}).get("body") or "")
+    if not match:
+        return None
+    reason = " ".join((match.group(2) or "").split())[:300]
+    return {"tier": match.group(1), "reason": reason, "commit": review.get("commit_id")}
+
+
+def ai_tier_floor(paths, labels, declaration, rules, author_may_write):
+    """The lowest tier the AI reviewer may give a pull request, and why. T2 for the classifier, CI, release and wrapper
+    files (AI_FIXED_T2_PATHS), a T2 label and a declared API or behaviour change; T1 for the repository's T2 areas and
+    the paths of [[review.owners]], so that a maintainer still approves, and for authors without write access, whose
+    pull request text is the likeliest place for instructions to the reviewer; T0 otherwise."""
+    fixed = [path for path in paths if matches_any(path, AI_FIXED_T2_PATHS)]
+    if fixed:
+        return "T2", f"`{fixed[0]}` is always T2"
+    t2_labels = sorted(set(rules["tiers"]["T2"].get("labels", [])) & set(labels))
+    if t2_labels:
+        return "T2", f"labelled '{t2_labels[0]}'"
+    if declaration.get("api_change") == "yes":
+        return "T2", "the author declares an API or behaviour change"
+    owned = [entry["paths"] for entry in rules.get("review", {}).get("owners", []) if isinstance(entry, dict)]
+    areas = rules["tiers"]["T2"].get("paths", []) + [glob for globs in owned for glob in globs]
+    sensitive = [path for path in paths if matches_any(path, areas)]
+    if sensitive:
+        return "T1", f"`{sensitive[0]}` is in the repository's T2 areas"
+    if not author_may_write:
+        return "T1", "the author has no write access"
+    return "T0", None
+
+
+def apply_ai_tier(result, assessment, paths, labels, rules, author_may_write):
+    """Makes the AI reviewer's assessed tier the tier of the pull request, never below ai_tier_floor. The tier the
+    rules and Jev gave stays in ``provisional``, and the reasons say who changed it and why, as the audit trail. A
+    maintainer's relabel (apply_override, run after this) still wins."""
+    if not assessment:
+        return result
+    floor, why = ai_tier_floor(paths, labels, result["declaration"], rules, author_may_write)
+    tier = max(assessment["tier"], floor, key=TIERS.index)
+    commit = (assessment.get("commit") or "")[:7]
+    reason = f": {assessment['reason']}" if assessment.get("reason") else ""
+    clamped = f" (asked for {assessment['tier']}, but no lower than {floor}: {why})" if tier != assessment["tier"] else ""
+    result["ai_tier"] = tier
+    if tier == result["tier"]:
+        result["reasons"].append(f"the AI review of {commit} keeps {tier}{reason}{clamped}")
+        return result
+    verb = "lowered" if TIERS.index(tier) < TIERS.index(result["tier"]) else "raised"
+    result["provisional"] = result["tier"]
+    result["reasons"].append(f"{verb} from {result['tier']} to {tier} by the AI review of {commit}{reason}{clamped}")
+    result["tier"] = tier
+    declared = result["declaration"]["risk_tier"]
+    result["declared_too_low"] = declared is not None and TIERS.index(declared) < TIERS.index(tier)
     return result
 
 
@@ -1121,6 +1201,10 @@ def run_event(args):
     state_dir = os.environ.get("RISK_TIER_STATE")
     state_path = os.path.join(state_dir, "state.json") if state_dir else None
     cache = cached_answer(github, number, state_path)
+    ai_state = (cache or {}).get("ai") or {}
+    if previous and previous == ai_state.get("tier"):
+        # Our own label carries the AI reviewer's tier, not the classification: start from the classification.
+        previous = ai_state.get("provisional")
     # A burst of pushes costs one call: the workflow cancels this run when another push arrives during the wait.
     wait = rules["jev"].get("debounce_seconds", 0) if event.get("action") == "synchronize" and not args.dry_run else 0
     files = github.changed_files(number)
@@ -1129,10 +1213,27 @@ def run_event(args):
     our_types, their_types = type_label_owners(events, labels)
     result = classify(pull_request, labels - our_types, files, rules, previous=previous, cache=cache, wait=wait,
                       ask_type=not their_types)
-    if state_path and result.get("cache"):
+    paths = changed_paths(files)
+    policy = review_rules(rules)
+    if not bot_author(pull_request.get("user"), rules) and policy["ai_reviewers"]:
+        head = (pull_request.get("head") or {}).get("sha")
+        base = (pull_request.get("base") or {}).get("ref")
+        assessment = ai_tier_assessment(github.paginate(f"pulls/{number}/reviews"), policy["ai_reviewers"], head,
+                                        lambda commit: bool(base) and github.same_changes(commit, head, base))
+        if assessment:
+            author = (pull_request.get("user") or {}).get("login")
+            author_may_write = TIERS.index(assessment["tier"]) >= TIERS.index("T1") or (
+                bool(author) and github.permission(author) in LOWERING_PERMISSIONS)
+            apply_ai_tier(result, assessment, paths, labels, rules, author_may_write)
+    new_state = dict(result.get("cache") or cache or {})
+    if result.get("ai_tier"):
+        new_state["ai"] = {"tier": result["tier"], "provisional": result.get("provisional", result["tier"])}
+    else:
+        new_state.pop("ai", None)
+    if state_path and new_state and new_state != (cache or {}):
         os.makedirs(state_dir, exist_ok=True)
         with open(state_path, "w", encoding="utf-8") as state_file:
-            json.dump(result["cache"], state_file)
+            json.dump(new_state, state_file)
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 output.write("save-state=true\n")
@@ -1140,7 +1241,7 @@ def run_event(args):
     may_lower = True
     if tier_override and TIERS.index(tier_override) < TIERS.index(result["tier"]):
         may_lower = github.permission(relabel_actor(events, labels, TIER_LABELS[tier_override])) in LOWERING_PERMISSIONS
-    apply_override(result, tier_override, changed_paths(files), may_lower)
+    apply_override(result, tier_override, paths, may_lower)
     wanted = {TIER_LABELS[result["tier"]]}
     ai_use = relabelled(events, labels, AI_LABELS) or result["declaration"]["ai_use"]
     if ai_use:
