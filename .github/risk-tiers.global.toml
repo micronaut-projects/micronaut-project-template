@@ -122,7 +122,7 @@ require_ai_pass = true
 ai_checks = ["AI review"]
 # Pull requests by these accounts need no review, from people or the AI reviewer: micronaut-build and the Cliponaut App
 # open the files sync pull requests, whose changes were reviewed in the template. `login:prefix` limits an entry to head
-# branches starting with prefix. A maintainer's change request still blocks them.
+# branches starting with prefix, and to head commits by that login signed by GitHub. A maintainer's change request still blocks them.
 skip_authors = ["micronaut-build", "cliponaut[bot]:sync-files-"]
 # Pull requests with one of these labels need no AI review: the AI reviewer skips them (its routes exclude the same
 # labels), and the people's reviews their tier needs still apply. A merge-up only carries changes already reviewed on

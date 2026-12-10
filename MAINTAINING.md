@@ -246,7 +246,8 @@ comment-only review with its findings after the check finishes, and that review 
 reads the verdict.
 
 Pull requests by the accounts in `[review] skip_authors` (micronaut-build, and the Cliponaut App on its `sync-files-`
-branches, written `cliponaut[bot]:sync-files-`) need no review at all: the files sync pull requests they open carry
+branches, written `cliponaut[bot]:sync-files-`, while the head commit is its own and signed by GitHub) need no review
+at all: the files sync pull requests they open carry
 changes that were reviewed in the template. The check passes for them and requests nobody,
 whatever their tier, unless a maintainer has requested changes. Their tier label is still set.
 

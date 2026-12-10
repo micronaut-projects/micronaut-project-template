@@ -1509,16 +1509,30 @@ def review_rules(rules):
 
 
 def skip_author(entry):
-    """A (login, head branch prefix) pair from a `[review] skip_authors` entry, `login` or `login:prefix`. An empty
-    prefix matches every branch; the prefix lets an author whose other pull requests do need review, such as the
-    Cliponaut App, skip review only on its files sync branches."""
-    login, _, prefix = entry.partition(":")
-    return login.lower(), prefix
+    """A (login, head branch prefix) pair from a `[review] skip_authors` entry, `login` or `login:prefix`. A bare login
+    matches every branch; the prefix lets an author whose other pull requests do need review, such as the Cliponaut
+    App, skip review only on its files sync branches."""
+    login, colon, prefix = entry.partition(":")
+    if not login or (colon and not prefix):
+        raise ValueError(f"Invalid risk tier rules: [review] skip_authors entry {entry!r} needs a login and, after a "
+                         "colon, a head branch prefix")
+    return login.lower(), prefix or None
 
 
-def skipped_author(policy, author, head_ref):
-    """Whether `[review] skip_authors` exempts a pull request by this author from its branch."""
-    return any(author == login and (head_ref or "").startswith(prefix) for login, prefix in policy["skip_authors"])
+def skipped_author(policy, author, head_ref, head_commit=lambda: None):
+    """Whether `[review] skip_authors` exempts a pull request by this author from its branch. A branch-scoped entry
+    also needs the head commit to be the author's own, signed by GitHub: anyone with write access can push to the
+    branch, and their commit must not ride on the author's exemption."""
+    for login, prefix in policy["skip_authors"]:
+        if author != login:
+            continue
+        if prefix is None:
+            return True
+        if (head_ref or "").startswith(prefix):
+            commit = head_commit() or {}
+            return (((commit.get("author") or {}).get("login") or "").lower() == author
+                    and bool(((commit.get("commit") or {}).get("verification") or {}).get("verified")))
+    return False
 
 
 def owner_entries(policy, codeowners):
@@ -1699,7 +1713,8 @@ def review_pull_request(github, rules, number, request):
     states = latest_reviews(reviews, author)
     approvers = {login for login, state in states.items() if state == "APPROVED" and may_approve(login)}
     blockers = {login for login, state in states.items() if state == "CHANGES_REQUESTED" and may_approve(login)}
-    skipped = skipped_author(policy, author, (pull_request.get("head") or {}).get("ref"))
+    skipped = skipped_author(policy, author, (pull_request.get("head") or {}).get("ref"),
+                             lambda: github.request("GET", f"commits/{head}")[0] if head else None)
     labels = {(label.get("name") or "").lower() for label in pull_request.get("labels", [])}
     ai = None
     if skipped:
