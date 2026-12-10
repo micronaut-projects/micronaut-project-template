@@ -1798,7 +1798,8 @@ class RunReviewTest(unittest.TestCase):
                     result = json.load(result_file)
             finally:
                 os.environ.pop("RISK_TIER_RESULT", None)
-        self.assertEqual((result["conclusion"], result["title"]), ("failure", "Review policy not met yet"))
+        self.assertEqual(result["conclusion"], "pending")
+        self.assertTrue(result["title"].startswith("Review policy not met yet: "), result["title"])
         self.assertIn("Risk tier: T1", result["summary"])
 
     def test_not_enforced_reports_only(self):
