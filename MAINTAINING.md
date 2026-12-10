@@ -321,8 +321,10 @@ Pull requests opened ready for review keep the earlier order: CI first, then the
 In a stack, Java CI builds only the lowest unmerged pull request, which targets the stack's base, and the top one,
 which carries all the changes; the ones in between skip it, so restacking 40 pull requests builds two. The app marks a
 stacked draft ready only once it targets a release branch: when the one below merges, GitHub retargets it, the app
-marks it ready if its review approved the head, and CI runs. Merge stacks bottom-up or whole, so every merged state was
-built. Mark a pull request ready yourself to build it earlier.
+marks it ready if its review approved the head, and CI runs. Merge a stack one pull request at a time from the bottom,
+or, to merge several at once, mark the top one of that group ready first and wait for its build, so that every merged
+state was built. Mark a pull request ready yourself to build it earlier, and whenever the app does not review it, such
+as a merge-up pull request, or its review could not finish.
 
 #### T0 auto-merge
 
