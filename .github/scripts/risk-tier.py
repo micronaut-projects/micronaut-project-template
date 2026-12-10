@@ -1688,6 +1688,27 @@ def review_requests(policy, tier, author, paths, codeowners, approvers, asked, t
     return [], None
 
 
+def early_requests(github, pull_request, ai, requested, teams, reviewed, head):
+    """The review requests to take back from a pull request that is not ready for people, as (users, teams). It is not
+    ready while the AI reviewer has not given any verdict on it yet or asked for changes, or while a check on its head
+    commit failed. A pass still waiting on the newest push, or checks still running, take nothing back, so that a review
+    in progress is not interrupted. Only people who have not reviewed it yet lose their request, as GitHub asks a
+    reviewer again when the author re-requests them; a team only while no person has reviewed the pull request."""
+    users = [login for login in requested if login.lower() not in reviewed]
+    team_slugs = list(teams) if not reviewed else []
+    if not users and not team_slugs:
+        return [], []
+    if pull_request.get("draft"):
+        return users, team_slugs
+    if ai is not None and (ai.get("blocking") or ai["state"] == "CHANGES_REQUESTED"
+                           or (not ai["reviewed"] and ai["state"] is None)):
+        return users, team_slugs
+    ci, _ = ci_verdict(github, head, [])
+    if ci == "failed":
+        return users, team_slugs
+    return [], []
+
+
 def review_pull_request(github, rules, number, request):
     """The review-policy check of one pull request: whether it has the reviews its risk tier needs, and, when the
     policy is enforced and ``request`` is set, review requests once it is ready for people. Returns (passed, reasons,
@@ -1749,6 +1770,20 @@ def review_pull_request(github, rules, number, request):
     # A review by someone who cannot approve, such as a passing contributor, asks nobody.
     asked = ({login.lower() for login in requested} | {login for login in reviewed - {"", author}
                                                        if login in approvers | blockers or may_approve(login)})
+    if policy["enforce"] and request and not skipped and not passed and head:
+        removed, removed_teams = early_requests(github, pull_request, ai, requested, teams, reviewed - {author}, head)
+        if removed or removed_teams:
+            who = ", ".join(removed + [f"the {team} team" for team in removed_teams])
+            try:
+                github.request("DELETE", f"pulls/{number}/requested_reviewers",
+                               {"reviewers": removed, "team_reviewers": removed_teams})
+                requested = [login for login in requested if login not in removed]
+                teams = [team for team in teams if team not in removed_teams]
+                asked -= {login.lower() for login in removed}
+                notes.append(f"Took back the review request for {who}: people are asked once every check has passed "
+                             f"and the AI review is in, and this pull request is not there yet.")
+            except urllib.error.URLError as error:
+                print(f"::warning::Could not take back the review request for {who}: {error}")
     # People are asked last: once every check on the head commit has passed (Sonar's quality gate included) and the AI
     # reviewer has had its say on it without asking for changes (or no AI review is required). T2 files with owners
     # ask those owners, anything else the team, whose auto-assignment picks one member, never the author.
