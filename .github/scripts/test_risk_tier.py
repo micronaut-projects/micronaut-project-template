@@ -1325,11 +1325,15 @@ class FakeReviewGitHub:
         self.api_url = "https://api.github.com"
         self.repository = "micronaut-projects/x"
         self.posts = []
+        self.deletes = []
         self.gets = []
 
     def request(self, method, path, data=None):
         if method == "POST":
             self.posts.append((path, data))
+            return {}, ""
+        if method == "DELETE":
+            self.deletes.append((path, data))
             return {}, ""
         self.gets.append(path)
         if "/check-runs" in path:
@@ -1490,6 +1494,48 @@ class RunReviewTest(unittest.TestCase):
         github = FakeReviewGitHub(dict(pull, requested_teams=[{"slug": "reviewers"}]), [ai_review()], ["a/A.java"])
         self.run_review(github, enforce=True)
         self.assertEqual(github.posts, [])
+
+    def test_takes_back_requests_made_before_the_ai_review(self):
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [{"login": "graemerocher"}],
+                "requested_teams": [{"slug": "reviewers"}], "head": {"sha": HEAD}}
+        for reviews in ([], [ai_review(state="CHANGES_REQUESTED")]):
+            github = FakeReviewGitHub(dict(pull), reviews, ["a/src/main/A.java"])
+            self.assertEqual(self.run_review(github, enforce=True), 1)
+            self.assertEqual(github.deletes, [("pulls/7/requested_reviewers",
+                                               {"reviewers": ["graemerocher"], "team_reviewers": ["reviewers"]})])
+            self.assertEqual(github.posts, [])
+
+    def test_takes_back_requests_while_a_check_failed(self):
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [{"login": "graemerocher"}],
+                "requested_teams": [], "head": {"sha": HEAD}}
+        failed = [{"id": 1, "name": "build", "app": {"id": 15368}, "status": "completed", "conclusion": "failure"}]
+        github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"], checks=failed)
+        self.run_review(github, enforce=True)
+        self.assertEqual(github.deletes, [("pulls/7/requested_reviewers",
+                                           {"reviewers": ["graemerocher"], "team_reviewers": []})])
+
+    def test_keeps_requests_once_ready_or_while_waiting_or_already_reviewed(self):
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [{"login": "graemerocher"}],
+                "requested_teams": [{"slug": "reviewers"}], "head": {"sha": HEAD}}
+        running = [{"id": 1, "name": "build", "app": {"id": 15368}, "status": "in_progress", "conclusion": None}]
+        cases = [([ai_review()], []),  # ready for people
+                 ([ai_review()], running),  # checks still running
+                 ([ai_review(commit="older")], []),  # the AI pass of the newest push is still to come
+                 ([{"user": {"login": "graemerocher"}, "state": "COMMENTED", "commit_id": HEAD}], [])]  # re-requested
+        for reviews, checks in cases:
+            github = FakeReviewGitHub(dict(pull), reviews, ["a/src/main/A.java"], checks=checks)
+            self.run_review(github, enforce=True)
+            self.assertEqual(github.deletes, [], reviews)
+
+    def test_takes_back_nothing_where_the_policy_is_not_enforced_or_met(self):
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [{"login": "graemerocher"}],
+                "requested_teams": [], "head": {"sha": HEAD}}
+        github = FakeReviewGitHub(dict(pull), [], ["a/src/main/A.java"])
+        self.run_review(github, enforce=False)
+        self.assertEqual(github.deletes, [])
+        github = FakeReviewGitHub(dict(pull), [], ["a/src/main/A.java"])
+        self.run_review(github, enforce=True, request=False)
+        self.assertEqual(github.deletes, [])
 
     def test_bot_pull_request_without_ai_review_asks_the_team(self):
         pull = {"user": {"login": "renovate[bot]", "type": "Bot"}, "requested_reviewers": [], "requested_teams": [],
