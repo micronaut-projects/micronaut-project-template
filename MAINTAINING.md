@@ -245,8 +245,10 @@ pull request shares its head commit, a maintainer's approval stands in for it. T
 comment-only review with its findings after the check finishes, and that review re-runs `review-policy`, which then
 reads the verdict.
 
-Pull requests by the accounts in `[review] skip_authors` (micronaut-build) need no review at all: the files sync pull
-requests it opens carry changes that were reviewed in the template. The check passes for them and requests nobody,
+Pull requests by the accounts in `[review] skip_authors` (micronaut-build, and the Cliponaut App on its `sync-files-`
+branches, written `cliponaut[bot]:sync-files-`, while the head commit is its own and signed by GitHub) need no review
+at all: the files sync pull requests they open carry
+changes that were reviewed in the template. The check passes for them and requests nobody,
 whatever their tier, unless a maintainer has requested changes. Their tier label is still set.
 
 Pull requests labelled with one of `[review] skip_ai_labels` (`type: merge-up`) skip the AI review: Cliponaut's routes
@@ -380,11 +382,13 @@ Renovate and our workflow will keep sending PRs. You should also create an issue
 
 We have a [template repo](https://github.com/micronaut-projects/micronaut-project-template) that we use as the single
 source of truth for certain files. It is used as a template to create new repos, and changes to certain files in the
-template repo will get propagated automatically to every repository listed in `files-sync.yml`. Add a repository
-created from the template to that list, by its name without `micronaut-`, or under `other_repos` when its name does
-not start with `micronaut-`. The files propagated are:
+template repo will get propagated automatically to every repository listed in `.github/files-sync.json`, the only list
+of the repositories, files and removals. Every night the Cliponaut app compares each repository's default branch with
+the template and, where files differ, opens or updates one "Update common files" pull request from a `sync-files-`
+branch (and closes it once nothing differs). The app merges it once its required checks pass; it needs no review. Add
+a repository created from the template to the manifest's `repositories` by its full name. The files propagated are:
 
-* Workflow files (`.github/workflows/*`). They are copied using rsync:
+* Workflow files (`.github/workflows/*`), except those in the manifest's `workflows.exclude`:
   * `central-sync.yml`.
   * `graalvm-dev.yml`.
   * `graalvm-latest.yml`. Java CI (`gradle.yml`) calls it after its build job passes, so a repository that keeps its own
@@ -430,7 +434,7 @@ Note that it is perfectly possible to have new workflows that aren't part of the
 
 #### Org sync
 
-Files are only synced to the modules listed in `files-sync.yml`, which share the template's Gradle build. Settings are
+Files are only synced to the modules listed in `files-sync.json`, which share the template's Gradle build. Settings are
 synced to every repository of the organisation that is not archived: every night, `org-sync.yml` in the template repo
 applies the shared rulesets and labels to each one, changing them directly rather than through a pull request. Run it
 by hand for one repository, or with "dry run" to see what it would change. A repository opts out with the topic

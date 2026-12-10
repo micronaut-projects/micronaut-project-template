@@ -1317,8 +1317,10 @@ class RunBackfillTest(unittest.TestCase):
 
 
 class FakeReviewGitHub:
-    def __init__(self, pull_request, reviews, files, load=None, checks=None, statuses=None, commit_pulls=None):
+    def __init__(self, pull_request, reviews, files, load=None, checks=None, statuses=None, commit_pulls=None,
+                 commits=None):
         self.pull_request, self.reviews, self.files, self.load = pull_request, reviews, files, load or {}
+        self.commits = commits or {}
         self.checks, self.statuses, self.commit_pulls = checks or [], statuses or [], commit_pulls or []
         self.api_url = "https://api.github.com"
         self.repository = "micronaut-projects/x"
@@ -1336,6 +1338,8 @@ class FakeReviewGitHub:
             return {"statuses": self.statuses, "total_count": len(self.statuses)}, ""
         if path.endswith("/pulls") or path.startswith("pulls?"):
             return self.commit_pulls, ""
+        if path.startswith("commits/"):
+            return self.commits.get(path.split("/", 1)[1], {}), ""
         if "search/issues" in path:
             login = path.split("review-requested%3A", 1)[1].split("%20", 1)[0]
             return {"total_count": self.load.get(login, 0)}, ""
@@ -1395,6 +1399,36 @@ class RunReviewTest(unittest.TestCase):
                                   [], [".github/workflows/gradle.yml"], {"alvarosanchez": 0})
         self.assertEqual(self.run_review(github, enforce=True, tier="T2"), 0)
         self.assertEqual(github.posts, [])
+
+    def test_app_files_sync_branch_needs_no_review_but_its_other_branches_do(self):
+        app_commit = {"author": {"login": "cliponaut[bot]"}, "commit": {"verification": {"verified": True}}}
+
+        def run(ref, commit=app_commit):
+            github = FakeReviewGitHub({"user": {"login": "cliponaut[bot]"}, "requested_reviewers": [],
+                                       "requested_teams": [], "head": {"sha": HEAD, "ref": ref}},
+                                      [], [".github/workflows/gradle.yml"], {"alvarosanchez": 0},
+                                      commits={HEAD: commit})
+            return self.run_review(github, enforce=True, tier="T2")
+        self.assertEqual(run("sync-files-5.0.x"), 0)
+        self.assertEqual(run("fix-issue-12"), 1)
+        # Someone else's commit pushed onto the App's sync branch, or an unsigned one, needs review.
+        self.assertEqual(run("sync-files-5.0.x", {"author": {"login": "someone"},
+                                                  "commit": {"verification": {"verified": True}}}), 1)
+        self.assertEqual(run("sync-files-5.0.x", {"author": {"login": "cliponaut[bot]"},
+                                                  "commit": {"verification": {"verified": False}}}), 1)
+
+    def test_skip_authors_take_an_optional_branch_prefix(self):
+        policy = rt.review_rules({"review": {"skip_authors": ["Micronaut-Build", "cliponaut[bot]:sync-files-"]}})
+        signed = {"author": {"login": "cliponaut[bot]"}, "commit": {"verification": {"verified": True}}}
+        self.assertTrue(rt.skipped_author(policy, "micronaut-build", "anything"))
+        self.assertTrue(rt.skipped_author(policy, "cliponaut[bot]", "sync-files-master", lambda: signed))
+        self.assertFalse(rt.skipped_author(policy, "cliponaut[bot]", "fix-issue-12", lambda: signed))
+        self.assertFalse(rt.skipped_author(policy, "cliponaut[bot]", None, lambda: signed))
+
+    def test_skip_authors_reject_an_empty_branch_prefix(self):
+        for entry in ("cliponaut[bot]:", ":sync-files-"):
+            with self.assertRaises(ValueError):
+                rt.review_rules({"review": {"skip_authors": [entry]}})
 
     def test_maintainer_change_request_still_blocks_skipped_author(self):
         github = FakeReviewGitHub({"user": {"login": "micronaut-build"}, "requested_reviewers": [],

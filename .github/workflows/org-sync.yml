@@ -1,6 +1,6 @@
 name: Org sync
 # Applies the shared branch rulesets (.github/rulesets.json) and labels (.github/labels.json) to every repository of
-# the organisation that is not archived, whether or not files-sync.yml syncs its files. The rulesets sync also deletes
+# the organisation that is not archived, whether or not files-sync.json lists it. The rulesets sync also deletes
 # every other repository ruleset and classic branch protection rule, so that the same merge requirements hold
 # everywhere. A repository opts out with the topic org-sync-no-rulesets or org-sync-no-labels, which only its admins
 # can set. Rulesets are skipped in private repositories, which GitHub's Free plan cannot protect. The temporary private
