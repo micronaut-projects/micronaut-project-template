@@ -67,8 +67,8 @@ only then, so fixing review findings costs no CI runs. Once every check has pass
 owners of the files for high-risk (T2) changes, otherwise one member of the reviewers team. Low-risk (T0) changes need
 no person's review. A pull request opened ready for review gets CI first and the AI review after it, as before.
 
-In a stack of pull requests, each based on the branch of the one below, only the pull request that targets a release
-branch runs CI and is marked ready; the others follow as they reach the bottom of the stack. See
+In a stack of pull requests, only the lowest unmerged and the top pull request run CI, and only the one that targets a
+release branch is marked ready; the others follow as they reach the bottom of the stack. See
 [Risk tiers and AI disclosure](MAINTAINING.md#risk-tiers-and-ai-disclosure) for the details.
 
 ## Merging a pull request

@@ -318,10 +318,11 @@ Runners are the scarce resource, so pull requests iterate on the AI review as dr
 
 Pull requests opened ready for review keep the earlier order: CI first, then the AI review, then people.
 
-A pull request stacked on another one's branch, rather than on a release branch, runs no CI and is not marked ready
-while it waits: Java CI builds only pull requests that target a release branch. When the one below merges, GitHub
-retargets it; the app then marks it ready if its review approved the head, and CI runs. Restacking a stack of 40 pull
-requests therefore builds one of them, not 40. Mark a pull request ready yourself to build it earlier.
+In a stack, Java CI builds only the lowest unmerged pull request, which targets the stack's base, and the top one,
+which carries all the changes; the ones in between skip it, so restacking 40 pull requests builds two. The app marks a
+stacked draft ready only once it targets a release branch: when the one below merges, GitHub retargets it, the app
+marks it ready if its review approved the head, and CI runs. Merge stacks bottom-up or whole, so every merged state was
+built. Mark a pull request ready yourself to build it earlier.
 
 #### T0 auto-merge
 
