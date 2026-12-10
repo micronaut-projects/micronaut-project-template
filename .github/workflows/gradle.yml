@@ -15,10 +15,9 @@ on:
       - master
       - main
       - '[0-9]+.[0-9]+.x'
-      # stacked PRs target each other's branches
-      - 'python/**'
-      - 'python-*'
-      - 'stack/**'
+    # Only pull requests that target a release branch build. A pull request stacked on another one's branch builds
+    # once it reaches the bottom of its stack: GitHub retargets it when the one below merges, and it builds on its
+    # next push or when it is marked ready for review. Restacking a stack therefore builds one pull request, not all.
     types: [opened, synchronize, reopened, ready_for_review]
 # A new push to a pull request cancels its older run, freeing the shared runner
 # pool. Pushes to a branch share one group per branch and never cancel a run in
@@ -169,7 +168,9 @@ jobs:
   ci-passed:
     name: "Java CI passed"
     needs: [build, native, python]
-    if: always() && github.repository != 'micronaut-projects/micronaut-project-template'
+    # Skipped on drafts like the jobs above, so a draft takes no runner: a skipped check counts as passed, and marking
+    # the pull request ready runs it for real.
+    if: always() && github.repository != 'micronaut-projects/micronaut-project-template' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     steps:
       - name: Check the results of the Java CI jobs
