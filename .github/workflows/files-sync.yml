@@ -1,5 +1,5 @@
-# The Cliponaut app is taking this over from .github/files-sync.json, which lists the same repositories, files and
-# removals. Keep both in step until this workflow is removed.
+# Copies the files listed in .github/files-sync.json to the repositories it lists. The Cliponaut app applies the same
+# manifest from webhooks; this workflow goes away once the app opens the pull requests.
 name: Files sync
 on:
   workflow_dispatch:
@@ -22,134 +22,28 @@ jobs:
     outputs:
       repos: ${{ steps.prepare.outputs.repos }}
     steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: .github/files-sync.json
+          sparse-checkout-cone-mode: false
       - name: Prepare repository matrix
         id: prepare
         shell: bash
+        env:
+          SLUG: ${{ github.event.inputs.project_slug }}
         run: |
-          repos=(
-            acme
-            agent-skills
-            aot
-            aws
-            azure
-            cache
-            camel
-            cassandra
-            cdk
-            chatbots
-            coherence
-            control-panel
-            core
-            crac
-            data
-            data-nitrite
-            datarest
-            discovery-client
-            eclipsestore
-            elasticsearch
-            email
-            flyway
-            fuzzing
-            gcp
-            graal-languages
-            graphql
-            groovy
-            grpc
-            guice
-            guides-sdk
-            hateoas
-            hibernate-validator
-            jackson-xml
-            jakarta-el
-            jaxrs
-            jms
-            jmx
-            json-schema
-            kafka
-            kotlin
-            kubernetes
-            langchain4j
-            liquibase
-            logging
-            mcp
-            micrometer
-            mongodb
-            mqtt
-            multitenancy
-            mutiny
-            nats
-            neo4j
-            object-storage
-            openapi
-            openrewrite
-            opensearch
-            oracle-cloud
-            oracledb
-            picocli
-            pkl
-            platform
-            problem-json
-            projectgen
-            pulsar
-            r2dbc
-            rabbitmq
-            reactor
-            redis
-            rss
-            rxjava3
-            scala
-            security
-            serialization
-            servlet
-            session
-            sourcegen
-            spring
-            sql
-            sql-client
-            supabase
-            test
-            test-internal
-            test-resources
-            toml
-            tracing
-            vaadin
-            validation
-            views
-          )
-          # Repositories whose name does not start with micronaut-.
-          other_repos=(
-            errorprone-no-reflection
-          )
-          full_names=()
-          for repo in "${repos[@]}"; do
-            full_names+=("micronaut-${repo}")
-          done
-          full_names+=("${other_repos[@]}")
-
-          slug="${{ github.event.inputs.project_slug }}"
-
-          if [ -n "${slug}" ]; then
-            for repo in "${full_names[@]}"; do
-              if [ "${repo}" = "${slug}" ] || [ "${repo}" = "micronaut-${slug}" ]; then
-                printf 'repos=["%s"]\n' "${repo}" >> "${GITHUB_OUTPUT}"
-                exit 0
-              fi
-            done
-
-            echo "Unknown project slug: ${slug}" >&2
+          if [ -z "${SLUG}" ]; then
+            echo "repos=$(jq -c '.repositories' .github/files-sync.json)" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          repos=$(jq -c --arg slug "${SLUG}" \
+            '[.repositories[] | select(. == $slug or . == "micronaut-" + $slug)]' .github/files-sync.json)
+          if [ "${repos}" = "[]" ]; then
+            echo "Unknown project slug: ${SLUG}" >&2
             exit 1
           fi
-
-          json="["
-          for repo in "${full_names[@]}"; do
-            if [ "${json}" != "[" ]; then
-              json+=","
-            fi
-            json+="\"${repo}\""
-          done
-          json+="]"
-
-          echo "repos=${json}" >> "${GITHUB_OUTPUT}"
+          echo "repos=${repos}" >> "${GITHUB_OUTPUT}"
 
   sync-files:
     needs: prepare-matrix
@@ -179,70 +73,63 @@ jobs:
           branch=$(git rev-parse --abbrev-ref HEAD)
           echo "Current branch: ${branch}"
           echo "branch=${branch}" >> $GITHUB_OUTPUT
-      - name: Sync workflows
+      - name: Read the manifest
+        id: manifest
+        shell: bash
         run: |
-          mkdir -p target/.github/workflows/
-          rsync --verbose --verbose  --archive -F "source/.github/workflows/" "target/.github/workflows/"
-          rm -f target/.github/dependabot.yml
-          rm -f target/.github/stale.yml
-          rm -f target/.github/release-drafter.yml
-          rm -f target/.github/workflows/release-notes.yml
-          rm -f target/.github/workflows/dependency-update.yml
-          rm -f target/.github/workflows/sonarqube.yml
-          # The Cliponaut app runs the review automation from webhooks, without Actions runners.
-          rm -f target/.github/workflows/risk-tier.yml
-          rm -f target/.github/workflows/review-policy.yml
-          rm -f target/.github/workflows/issue-type.yml
+          manifest=source/.github/files-sync.json
+          {
+            echo "title=$(jq -r --arg repository "${{ matrix.repo }}" --arg branch "${{ steps.branch.outputs.branch }}" \
+              '.pullRequest.title | gsub("{repository}"; $repository) | gsub("{branch}"; $branch)' "${manifest}")"
+            echo "branch=$(jq -r '.pullRequest.branchPrefix' "${manifest}")${{ steps.branch.outputs.branch }}"
+            echo "commit-message=$(jq -r '.pullRequest.commitMessage' "${manifest}")"
+            echo "body=$(jq -r '.pullRequest.body' "${manifest}")"
+            echo "labels=$(jq -r '.pullRequest.labels | join(",")' "${manifest}")"
+            echo "add-paths<<EOF"
+            # A removed file is staged through its directory: git add fails on a path that matches nothing.
+            jq -r '.workflows.directory + "/*", .files[], .mirror[],
+              ([.remove[] | split("/")[:-1] | join("/") | if . == "" then "*" else . + "/*" end] | unique[])' "${manifest}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+      - name: Sync workflows
+        shell: bash
+        run: |
+          manifest=source/.github/files-sync.json
+          directory=$(jq -r '.workflows.directory' "${manifest}")
+          excludes=()
+          while IFS= read -r name; do
+            excludes+=(--exclude="/${name}")
+          done < <(jq -r '.workflows.exclude[]' "${manifest}")
+          mkdir -p "target/${directory}"
+          rsync --verbose --archive "${excludes[@]}" "source/${directory}/" "target/${directory}/"
       - name: Copy files from source to target branches
+        shell: bash
         run: |
           while IFS= read -r file; do
-              dest_dirname="$(dirname $file)"
-              dest_filename="$(basename $file)"
-              mkdir -p target/$dest_dirname
-              [ ! -f target/${dest_dirname}/${dest_filename}.lock ] && cp source/$file target/${dest_dirname}/${dest_filename}
-          done <<< "$FILES"
-        env:
-          FILES: |-
-            .claude/settings.json
-            .clineignore
-            .editorconfig
-            .gitattributes
-            .gitignore
-            .github/renovate.json
-            .github/release.yml
-            .github/scripts/vulnerability-audit.sh
-            .github/scripts/vulnerability-audit-filter.py
-            .github/scripts/risk-tier.py
-            .github/scripts/python-graalvm-version.py
-            .github/ISSUE_TEMPLATE/bug_report.yaml
-            .github/ISSUE_TEMPLATE/config.yml
-            .github/ISSUE_TEMPLATE/new_feature.yaml
-            .github/ISSUE_TEMPLATE/other.yaml
-            .github/PULL_REQUEST_TEMPLATE.md
-            .sdkmanrc
-            gradle/wrapper/gradle-wrapper.jar
-            gradle/wrapper/gradle-wrapper.properties
-            gradlew
-            gradlew.bat
-            MAINTAINING.md
-            SECURITY.md
-            LICENSE
-            config/HEADER
-            config/spotless.license.java
-            config/checkstyle/checkstyle.xml
-            config/checkstyle/suppressions.xml
-      - name: Copy all skills from source to target branches
+            mkdir -p "target/$(dirname "${file}")"
+            [ ! -f "target/${file}.lock" ] && cp "source/${file}" "target/${file}"
+          done < <(jq -r '.files[]' source/.github/files-sync.json)
+          true
+      - name: Mirror directories from source to target branches
+        shell: bash
         run: |
-          rsync_args=(-a --delete --exclude='*.lock')
-          if [ -d "target/.agents/skills" ]; then
+          while IFS= read -r directory; do
+            rsync_args=(-a --delete --exclude='*.lock')
+            if [ -d "target/${directory}" ]; then
               while IFS= read -r -d '' lock_file; do
-                  skill_file="${lock_file%.lock}"
-                  rel="${skill_file#target/.agents/skills/}"
-                  rsync_args+=(--exclude="$rel")
-              done < <(find "target/.agents/skills" -name "*.lock" -print0)
-          fi
-          mkdir -p target/.agents/skills
-          rsync "${rsync_args[@]}" source/.agents/skills/ target/.agents/skills/
+                rsync_args+=(--exclude="/${lock_file#target/${directory}/}")
+                rsync_args[-1]="${rsync_args[-1]%.lock}"
+              done < <(find "target/${directory}" -name "*.lock" -print0)
+            fi
+            mkdir -p "target/${directory}"
+            rsync "${rsync_args[@]}" "source/${directory}/" "target/${directory}/"
+          done < <(jq -r '.mirror[]' source/.github/files-sync.json)
+      - name: Remove retired files
+        shell: bash
+        run: |
+          while IFS= read -r file; do
+            rm -f "target/${file}"
+          done < <(jq -r '.remove[]' source/.github/files-sync.json)
       - name: Sleep for 3 minutes to avoid rate limiting
         run: sleep 180s
         shell: bash
@@ -255,31 +142,11 @@ jobs:
           token: ${{ secrets.GH_TOKEN }}
           committer: micronaut-build <${{ secrets.MICRONAUT_BUILD_EMAIL }}>
           author: micronaut-build <${{ secrets.MICRONAUT_BUILD_EMAIL }}>
-          commit-message: Update common files
-          title: "[${{ matrix.repo }}] Update common files for branch ${{ steps.branch.outputs.branch }}"
-          body: Update common files
-          labels: "relates-to: build"
-          branch: sync-files-${{ steps.branch.outputs.branch }}
+          commit-message: ${{ steps.manifest.outputs.commit-message }}
+          title: ${{ steps.manifest.outputs.title }}
+          body: ${{ steps.manifest.outputs.body }}
+          labels: ${{ steps.manifest.outputs.labels }}
+          branch: ${{ steps.manifest.outputs.branch }}
           base: ${{ steps.branch.outputs.branch }}
-          add-paths: |
-            .claude/settings.json
-            .clineignore
-            .editorconfig
-            .gitattributes
-            .gitignore
-            .agents/skills
-            .github/*
-            .github/scripts/*
-            .github/ISSUE_TEMPLATE/*
-            .github/workflows/*
-            .sdkmanrc
-            gradle/*
-            gradlew*
-            MAINTAINING.md
-            SECURITY.md
-            LICENSE
-            config/HEADER
-            config/spotless.license.java
-            config/checkstyle/checkstyle.xml
-            config/checkstyle/suppressions.xml
+          add-paths: ${{ steps.manifest.outputs.add-paths }}
       # Rulesets and labels are synced to every repository by org-sync.yml.

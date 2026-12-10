@@ -382,15 +382,14 @@ Renovate and our workflow will keep sending PRs. You should also create an issue
 
 We have a [template repo](https://github.com/micronaut-projects/micronaut-project-template) that we use as the single
 source of truth for certain files. It is used as a template to create new repos, and changes to certain files in the
-template repo will get propagated automatically to every repository listed in `.github/files-sync.json`. The Cliponaut
-app reads it when the template's default branch changes, and once a day. While the app runs in shadow mode it only logs
-what it would change, and the scheduled `files-sync.yml` workflow still opens the pull requests. Once the app is
-switched to enforce, it opens or updates one "Update common files" pull request in each repository whose files differ,
-and `files-sync.yml` loses its schedule. Add a repository created from the template to the manifest's `repositories` by
-its full name. While `files-sync.yml` remains, also add it there: by its name without `micronaut-` under `repos`, or
-under `other_repos` when its name does not start with `micronaut-`. The files propagated are:
+template repo will get propagated automatically to every repository listed in `.github/files-sync.json`. That manifest is
+the only list of the repositories, files and removals. The scheduled `files-sync.yml` workflow reads it and opens one
+"Update common files" pull request per repository. The Cliponaut app reads the same manifest when the template's
+default branch changes, and once a day. While it runs in shadow mode it only logs what it would change; once it is
+switched to enforce, it opens those pull requests itself, only where files differ, and `files-sync.yml` is removed. Add
+a repository created from the template to the manifest's `repositories` by its full name. The files propagated are:
 
-* Workflow files (`.github/workflows/*`). They are copied using rsync:
+* Workflow files (`.github/workflows/*`), except those in the manifest's `workflows.exclude`:
   * `central-sync.yml`.
   * `graalvm-dev.yml`.
   * `graalvm-latest.yml`. Java CI (`gradle.yml`) calls it after its build job passes, so a repository that keeps its own
@@ -436,7 +435,7 @@ Note that it is perfectly possible to have new workflows that aren't part of the
 
 #### Org sync
 
-Files are only synced to the modules listed in `files-sync.yml`, which share the template's Gradle build. Settings are
+Files are only synced to the modules listed in `files-sync.json`, which share the template's Gradle build. Settings are
 synced to every repository of the organisation that is not archived: every night, `org-sync.yml` in the template repo
 applies the shared rulesets and labels to each one, changing them directly rather than through a pull request. Run it
 by hand for one repository, or with "dry run" to see what it would change. A repository opts out with the topic
