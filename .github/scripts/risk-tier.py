@@ -1480,7 +1480,8 @@ def review_rules(rules):
         raise ValueError("Invalid risk tier rules: [review] ai_checks must be a list of check names")
     skip_authors = review.get("skip_authors", [])
     if not isinstance(skip_authors, list) or not all(isinstance(login, str) for login in skip_authors):
-        raise ValueError("Invalid risk tier rules: [review] skip_authors must be a list of logins")
+        raise ValueError("Invalid risk tier rules: [review] skip_authors must be a list of logins, each optionally "
+                         "followed by :<head branch prefix>")
     skip_ai_labels = review.get("skip_ai_labels", [])
     if not isinstance(skip_ai_labels, list) or not all(isinstance(name, str) for name in skip_ai_labels):
         raise ValueError("Invalid risk tier rules: [review] skip_ai_labels must be a list of labels")
@@ -1501,10 +1502,23 @@ def review_rules(rules):
             "wait_for_checks": wait_for_checks,
             "ai_reviewers": [login.lower() for login in ai_reviewers],
             "require_ai_pass": review.get("require_ai_pass", False), "ai_checks": ai_checks,
-            "skip_authors": [login.lower() for login in skip_authors], "team": team,
+            "skip_authors": [skip_author(entry) for entry in skip_authors], "team": team,
             "skip_ai_labels": [name.lower() for name in skip_ai_labels],
             "owners": [(path, [login.lstrip("@").lower() for login in entry["owners"]])
                        for entry in owners for path in entry["paths"]]}
+
+
+def skip_author(entry):
+    """A (login, head branch prefix) pair from a `[review] skip_authors` entry, `login` or `login:prefix`. An empty
+    prefix matches every branch; the prefix lets an author whose other pull requests do need review, such as the
+    Cliponaut App, skip review only on its files sync branches."""
+    login, _, prefix = entry.partition(":")
+    return login.lower(), prefix
+
+
+def skipped_author(policy, author, head_ref):
+    """Whether `[review] skip_authors` exempts a pull request by this author from its branch."""
+    return any(author == login and (head_ref or "").startswith(prefix) for login, prefix in policy["skip_authors"])
 
 
 def owner_entries(policy, codeowners):
@@ -1685,7 +1699,7 @@ def review_pull_request(github, rules, number, request):
     states = latest_reviews(reviews, author)
     approvers = {login for login, state in states.items() if state == "APPROVED" and may_approve(login)}
     blockers = {login for login, state in states.items() if state == "CHANGES_REQUESTED" and may_approve(login)}
-    skipped = author in policy["skip_authors"]
+    skipped = skipped_author(policy, author, (pull_request.get("head") or {}).get("ref"))
     labels = {(label.get("name") or "").lower() for label in pull_request.get("labels", [])}
     ai = None
     if skipped:

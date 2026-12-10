@@ -245,8 +245,9 @@ pull request shares its head commit, a maintainer's approval stands in for it. T
 comment-only review with its findings after the check finishes, and that review re-runs `review-policy`, which then
 reads the verdict.
 
-Pull requests by the accounts in `[review] skip_authors` (micronaut-build) need no review at all: the files sync pull
-requests it opens carry changes that were reviewed in the template. The check passes for them and requests nobody,
+Pull requests by the accounts in `[review] skip_authors` (micronaut-build, and the Cliponaut App on its `sync-files-`
+branches, written `cliponaut[bot]:sync-files-`) need no review at all: the files sync pull requests they open carry
+changes that were reviewed in the template. The check passes for them and requests nobody,
 whatever their tier, unless a maintainer has requested changes. Their tier label is still set.
 
 Pull requests labelled with one of `[review] skip_ai_labels` (`type: merge-up`) skip the AI review: Cliponaut's routes

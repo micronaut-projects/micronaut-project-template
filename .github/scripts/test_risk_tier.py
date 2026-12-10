@@ -1396,6 +1396,22 @@ class RunReviewTest(unittest.TestCase):
         self.assertEqual(self.run_review(github, enforce=True, tier="T2"), 0)
         self.assertEqual(github.posts, [])
 
+    def test_app_files_sync_branch_needs_no_review_but_its_other_branches_do(self):
+        def run(ref):
+            github = FakeReviewGitHub({"user": {"login": "cliponaut[bot]"}, "requested_reviewers": [],
+                                       "requested_teams": [], "head": {"sha": HEAD, "ref": ref}},
+                                      [], [".github/workflows/gradle.yml"], {"alvarosanchez": 0})
+            return self.run_review(github, enforce=True, tier="T2")
+        self.assertEqual(run("sync-files-5.0.x"), 0)
+        self.assertEqual(run("fix-issue-12"), 1)
+
+    def test_skip_authors_take_an_optional_branch_prefix(self):
+        policy = rt.review_rules({"review": {"skip_authors": ["Micronaut-Build", "cliponaut[bot]:sync-files-"]}})
+        self.assertTrue(rt.skipped_author(policy, "micronaut-build", "anything"))
+        self.assertTrue(rt.skipped_author(policy, "cliponaut[bot]", "sync-files-master"))
+        self.assertFalse(rt.skipped_author(policy, "cliponaut[bot]", "fix-issue-12"))
+        self.assertFalse(rt.skipped_author(policy, "cliponaut[bot]", None))
+
     def test_maintainer_change_request_still_blocks_skipped_author(self):
         github = FakeReviewGitHub({"user": {"login": "micronaut-build"}, "requested_reviewers": [],
                                    "requested_teams": [], "head": {"sha": HEAD}},
