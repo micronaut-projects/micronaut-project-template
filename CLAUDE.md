@@ -3,7 +3,7 @@ Notes for maintainers. Claude Code strips HTML comments before the model reads t
 - By default, Claude Code skips AGENTS.md files, nested ones included, when a CLAUDE.md, .claude/CLAUDE.md or
   CLAUDE.local.md exists, so this file imports the root AGENTS.md.
 - Repository facts go in AGENTS.md; only rules specific to Claude Code and Claude models go here.
-- .claude/skills links to .agents/skills. files-sync.yml copies neither this file nor .claude/, so a generated
+- .claude/skills links to .agents/skills. The files sync copies neither this file nor .claude/, so a generated
   repository keeps the copy it was created with.
 -->
 

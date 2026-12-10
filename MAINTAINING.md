@@ -382,11 +382,10 @@ Renovate and our workflow will keep sending PRs. You should also create an issue
 
 We have a [template repo](https://github.com/micronaut-projects/micronaut-project-template) that we use as the single
 source of truth for certain files. It is used as a template to create new repos, and changes to certain files in the
-template repo will get propagated automatically to every repository listed in `.github/files-sync.json`. That manifest is
-the only list of the repositories, files and removals. The scheduled `files-sync.yml` workflow reads it and opens one
-"Update common files" pull request per repository. The Cliponaut app reads the same manifest when the template's
-default branch changes, and once a day. While it runs in shadow mode it only logs what it would change; once it is
-switched to enforce, it opens those pull requests itself, only where files differ, and `files-sync.yml` is removed. Add
+template repo will get propagated automatically to every repository listed in `.github/files-sync.json`, the only list
+of the repositories, files and removals. Every night the Cliponaut app compares each repository's default branch with
+the template and, where files differ, opens or updates one "Update common files" pull request from a `sync-files-`
+branch (and closes it once nothing differs). The app merges it once its required checks pass; it needs no review. Add
 a repository created from the template to the manifest's `repositories` by its full name. The files propagated are:
 
 * Workflow files (`.github/workflows/*`), except those in the manifest's `workflows.exclude`:
