@@ -67,7 +67,8 @@ only then, so fixing review findings costs no CI runs. Once every check has pass
 owners of the files for high-risk (T2) changes, otherwise one member of the reviewers team. Low-risk (T0) changes need
 no person's review. A pull request opened ready for review gets CI first and the AI review after it, as before. Mark
 the draft ready yourself when the app does not review it (merge-up pull requests, or no review within a day), when its
-review could not finish, or when you need a build before the review.
+review could not finish, when it approved the latest commit but left the draft open, or when you need a build before
+the review.
 
 In a stack of pull requests, only the lowest unmerged and the top pull request run CI, and only the one that targets a
 release branch is marked ready; the others follow as they reach the bottom of the stack. See

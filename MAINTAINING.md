@@ -322,8 +322,8 @@ In a stack, Java CI builds only the lowest unmerged pull request, which targets 
 which carries all the changes; the ones in between skip it, so restacking 40 pull requests builds two. The app marks a
 stacked draft ready only once it targets a release branch: when the one below merges, GitHub retargets it, the app
 marks it ready if its review approved the head, and CI runs. Merge a stack one pull request at a time from the bottom,
-or, to merge several at once, mark the top one of that group ready first and wait for its build, so that every merged
-state was built. Mark a pull request ready yourself to build it earlier, and whenever the app does not review it, such
+waiting after each merge for the next one's build. Merge several at once only up to the top of the stack, once its build
+passed: a pull request in the middle never builds, even when marked ready. Mark a pull request ready yourself to build it earlier, and whenever the app does not review it, such
 as a merge-up pull request, or its review could not finish.
 
 #### T0 auto-merge
