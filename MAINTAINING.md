@@ -303,6 +303,26 @@ move get the check on their next push, review or finished check.
 External contributors do not have to fill in the declaration. If it is left empty, the AI reviewer asks once and sets the
 tier itself, and the pull request is not blocked on the AI use field.
 
+#### Draft-first AI review
+
+Runners are the scarce resource, so pull requests iterate on the AI review as drafts, where CI does not run:
+
+1. The author opens a draft. Java CI and the vulnerability audit skip drafts, so a draft takes no runner.
+2. The Cliponaut app reviews every push to a draft straight away, without waiting for CI. Findings are fixed on the
+   draft, at no CI cost.
+3. When its review approves the head commit and the pull request targets a release branch (`master`, `main` or
+   `x.y.x`), the app marks it ready for review. That starts CI and the risk-tier classification, which takes the tier
+   from the AI review.
+4. Once every check passed, the review policy asks people, as above. The app never converts a pull request back to
+   draft; later pushes run CI and get an incremental AI review.
+
+Pull requests opened ready for review keep the earlier order: CI first, then the AI review, then people.
+
+A pull request stacked on another one's branch, rather than on a release branch, runs no CI and is not marked ready
+while it waits: Java CI builds only pull requests that target a release branch. When the one below merges, GitHub
+retargets it; the app then marks it ready if its review approved the head, and CI runs. Restacking a stack of 40 pull
+requests therefore builds one of them, not 40. Mark a pull request ready yourself to build it earlier.
+
 #### T0 auto-merge
 
 When a pull request's checks finish, the Cliponaut app merges it if it is a T0 pull request of a repo that

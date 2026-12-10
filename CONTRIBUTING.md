@@ -61,10 +61,14 @@ The pull request template asks you to declare whether and how you used AI, the r
 changes public API or behaviour. See [Risk tiers and AI disclosure](MAINTAINING.md#risk-tiers-and-ai-disclosure) for
 what each value means. If you are not sure, leave the declaration as it is and a maintainer will fill it in.
 
-Do not request reviewers, and open the pull request ready for review rather than as a draft. The Cliponaut app asks
-people to review once every check has passed and the AI review approved the latest commit: the owners of the files for
-high-risk (T2) changes, otherwise one member of the reviewers team. Low-risk (T0) changes need no person's review. Asking
-earlier notifies people about work that is not ready for them. See
+Open the pull request as a draft and do not request reviewers. The Cliponaut app reviews drafts as soon as they are
+pushed, without waiting for CI, and marks the pull request ready for review once it approves the latest commit. CI runs
+only then, so fixing review findings costs no CI runs. Once every check has passed, the app asks people to review: the
+owners of the files for high-risk (T2) changes, otherwise one member of the reviewers team. Low-risk (T0) changes need
+no person's review. A pull request opened ready for review gets CI first and the AI review after it, as before.
+
+In a stack of pull requests, each based on the branch of the one below, only the pull request that targets a release
+branch runs CI and is marked ready; the others follow as they reach the bottom of the stack. See
 [Risk tiers and AI disclosure](MAINTAINING.md#risk-tiers-and-ai-disclosure) for the details.
 
 ## Merging a pull request
