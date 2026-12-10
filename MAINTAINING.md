@@ -291,6 +291,11 @@ The global rules set `enforce = true` under `[review]`, so every repo enforces t
 `enforce = false` in its `.github/risk-tiers.toml` gets a check that only reports what it would need, passes, and
 requests no one.
 
+Where the policy is enforced, the check also takes back review requests that came too early: from people who have not
+reviewed the pull request yet (and team requests while nobody has), as long as the AI reviewer has given no verdict yet
+or asked for changes, a check on the head commit failed, or the pull request is a draft. It asks again once the pull
+request is ready for people. Checks still running, or an AI pass still to come on a newer push, take nothing back.
+
 An approval stays valid after later pushes, as with GitHub's own review rules. The rulesets require the check from the
 Cliponaut app, so a workflow job of the same name in a pull request does not count. Pull requests opened before the
 move get the check on their next push, review or finished check.
