@@ -287,8 +287,9 @@ the AI review. A repo with no `[[review.owners]]` still reads its `CODEOWNERS`, 
 so that the team spreads the rest, and owners are people, not teams. On a T2 pull request, the check notes changed
 files under the repo's T2 paths that have no owner.
 
-A repo enforces the policy by setting `enforce = true` under `[review]` in its `.github/risk-tiers.toml`. Until then the
-check only reports what it would need, passes, and requests no one. Setting it in the global rules enforces it everywhere.
+The global rules set `enforce = true` under `[review]`, so every repo enforces the policy. A repo that sets
+`enforce = false` in its `.github/risk-tiers.toml` gets a check that only reports what it would need, passes, and
+requests no one.
 
 An approval stays valid after later pushes, as with GitHub's own review rules. The rulesets require the check from the
 Cliponaut app, so a workflow job of the same name in a pull request does not count. Pull requests opened before the

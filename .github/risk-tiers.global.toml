@@ -108,9 +108,9 @@ question = "Asks how to use Micronaut or for help with an application, rather th
 # The team the review-policy check asks to review T1 and T2 pull requests that nobody has been asked to review, once the
 # AI review is done. The team's GitHub auto-assignment picks one member, never the author. Code owners GitHub asks itself.
 team = "reviewers"
-# Whether the review-policy check fails until a pull request has the reviews its tier needs, and requests them. A
-# repository turns it on in its own .github/risk-tiers.toml. While it is false the check only reports.
-enforce = false
+# Whether the review-policy check fails until a pull request has the reviews its tier needs, and requests them. On in
+# every repository; a repository could turn it off in its own .github/risk-tiers.toml, where the check then only reports.
+enforce = true
 # Every tier needs the pass of one of these AI reviewers on the latest commit, except for pull requests by bots, which
 # the AI reviewer skips. A review of an earlier commit still counts while the pull request changes the same lines, as
 # after a clean merge of the base branch.

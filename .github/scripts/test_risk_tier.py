@@ -1005,8 +1005,8 @@ docs/** @micronaut-projects/docs
     def test_global_review_rules(self):
         policy = rt.review_rules(EMPTY)
         self.assertNotIn("maintainers", policy)
-        self.assertFalse(policy["enforce"])
-        self.assertTrue(rt.review_rules(rt.merge_rules(EMPTY, {"review": {"enforce": True}}))["enforce"])
+        self.assertTrue(policy["enforce"])
+        self.assertFalse(rt.review_rules(rt.merge_rules(EMPTY, {"review": {"enforce": False}}))["enforce"])
 
     def test_invalid_review_rules(self):
         with self.assertRaises(ValueError):
