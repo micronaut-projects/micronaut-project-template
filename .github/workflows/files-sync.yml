@@ -1,3 +1,5 @@
+# The Cliponaut app is taking this over from .github/files-sync.json, which lists the same repositories, files and
+# removals. Keep both in step until this workflow is removed.
 name: Files sync
 on:
   workflow_dispatch:
