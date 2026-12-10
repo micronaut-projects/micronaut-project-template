@@ -964,11 +964,56 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# GitHub rate limits: a request is retried this many times, and only when the limit lifts within GITHUB_MAX_WAIT
+# seconds. A longer wait fails the run with GitHubRateLimited, whose message gives the reset time so that the caller
+# (the Cliponaut app) can run it again then.
+GITHUB_RETRIES = 3
+GITHUB_MAX_WAIT = 60
+
+
+class GitHubRateLimited(RuntimeError):
+    """GitHub's rate limit stopped a request; ``reset`` is the epoch second when it lifts. It is not a URLError, so
+    the handlers that carry on without an answer (a permission, the required checks) never see it: the whole run stops
+    instead of deciding on part of the facts."""
+
+    def __init__(self, code, reset):
+        self.code = code
+        self.reset = reset
+        until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(reset))
+        super().__init__(f"GitHub API rate limit reached (HTTP {code}); it resets at {until}")
+
+
+def rate_limit_wait(error, attempt, now=None):
+    """Seconds to wait before retrying a GitHub answer that is a rate limit, or None when it is not one.
+
+    GitHub answers a rate limit with 403 or 429. The primary limit sets x-ratelimit-remaining to 0 and
+    x-ratelimit-reset to the epoch second it lifts; a secondary limit sets retry-after, or nothing, and then GitHub
+    asks to wait at least a minute, longer on each retry. A 403 without these headers is a permission answer."""
+    if error.code not in (403, 429):
+        return None
+    headers = error.headers or {}
+    now = time.time() if now is None else now
+    retry_after = headers.get("retry-after")
+    if retry_after:
+        try:
+            return max(float(retry_after), 1.0)
+        except ValueError:
+            pass
+    reset = headers.get("x-ratelimit-reset")
+    if headers.get("x-ratelimit-remaining") == "0" and reset and reset.isdigit():
+        return max(int(reset) - now, 0) + 1
+    if error.code == 429:
+        return 60.0 * 2 ** attempt
+    return None
+
+
 class GitHub:
-    def __init__(self, token, repository, api_url="https://api.github.com"):
+    def __init__(self, token, repository, api_url="https://api.github.com", opener=None, sleep=None):
         self.token = token
         self.repository = repository
         self.api_url = api_url.rstrip("/")
+        self.opener = opener or urllib.request.urlopen
+        self.sleep = sleep or time.sleep
 
     def api_location(self, path):
         """The URL of a path in the repository, or of an absolute URL such as a Link header's next page. The URL must
@@ -989,10 +1034,23 @@ class GitHub:
         request.add_header("X-GitHub-Api-Version", "2022-11-28")
         if self.token:
             request.add_header("Authorization", f"Bearer {self.token}")
-        with urllib.request.urlopen(request) as response:
-            payload = response.read()
-            link = response.headers.get("Link", "")
-        return (json.loads(payload) if payload else None), link
+        for attempt in range(GITHUB_RETRIES + 1):
+            try:
+                with self.opener(request) as response:
+                    payload = response.read()
+                    link = response.headers.get("Link", "")
+                return (json.loads(payload) if payload else None), link
+            except urllib.error.HTTPError as error:
+                wait = rate_limit_wait(error, attempt)
+                if wait is None:
+                    raise
+                if attempt == GITHUB_RETRIES or wait > GITHUB_MAX_WAIT:
+                    limited = GitHubRateLimited(error.code, int(time.time() + wait))
+                    print(f"::error::{limited}", file=sys.stderr)
+                    raise limited from error
+                print(f"::warning::GitHub API rate limit on {method} {path}; retrying in {wait:.0f}s",
+                      file=sys.stderr)
+                self.sleep(wait)
 
     def paginate(self, path):
         separator = "&" if "?" in path else "?"
@@ -2203,6 +2261,8 @@ def run_automerge(args):
                 reason = f"left open: GitHub answered {error.code} ({error.reason})"
                 if error.code not in (405, 409, 422):
                     failed = 1
+            except GitHubRateLimited:
+                raise
             except Exception as error:  # one odd pull request must not stop the others
                 reason = f"could not read: {error}"
                 failed = 1
@@ -2378,6 +2438,8 @@ def run_kpi2(args):
                             result["finding"] = result["probability"] >= threshold
                         elif conversation["human"]:
                             result["comments_after_ai"] = len(conversation["human"])
+                except GitHubRateLimited:
+                    raise
                 except Exception as error:  # one unreadable pull request must not lose the week's report
                     print(f"::warning::Could not measure {item['html_url']}: {error}")
                     result["error"] = str(error)

@@ -875,6 +875,85 @@ class ApiLocationTest(unittest.TestCase):
         self.assertRaises(ValueError, enterprise.api_location, "https://ghe.example.com/admin")
 
 
+def http_error(code, headers=None):
+    import email.message
+    import urllib.error
+    message = email.message.Message()
+    for name, value in (headers or {}).items():
+        message[name] = value
+    return urllib.error.HTTPError("https://api.github.com/x", code, "Forbidden", message, None)
+
+
+class FakeResponse:
+    def __init__(self, payload):
+        self.payload = payload
+        self.headers = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self):
+        return json.dumps(self.payload).encode()
+
+
+class GitHubRateLimitTest(unittest.TestCase):
+    def github(self, answers):
+        calls, waits = [], []
+
+        def opener(request):
+            calls.append(request.full_url)
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return FakeResponse(answer)
+        return rt.GitHub("token", "o/r", opener=opener, sleep=waits.append), calls, waits
+
+    def test_retries_a_secondary_limit_after_retry_after(self):
+        github, calls, waits = self.github([http_error(403, {"retry-after": "5"}), {"ok": True}])
+        self.assertEqual(github.request("GET", "pulls/1"), ({"ok": True}, ""))
+        self.assertEqual((len(calls), waits), (2, [5.0]))
+
+    def test_retries_the_primary_limit_until_its_reset(self):
+        reset = str(int(rt.time.time()) + 10)
+        github, calls, waits = self.github([http_error(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": reset}),
+                                            {"ok": True}])
+        github.request("GET", "pulls/1")
+        self.assertEqual(len(waits), 1)
+        self.assertTrue(1 <= waits[0] <= 12)
+
+    def test_a_429_without_headers_waits_a_minute(self):
+        self.assertEqual(rt.rate_limit_wait(http_error(429), 0), 60.0)
+
+    def test_a_far_reset_stops_the_run_at_once_with_the_reset_time(self):
+        reset = int(rt.time.time()) + 1800
+        github, calls, waits = self.github([http_error(403, {"x-ratelimit-remaining": "0",
+                                                             "x-ratelimit-reset": str(reset)})])
+        with self.assertRaises(rt.GitHubRateLimited) as raised:
+            github.request("GET", "pulls/1")
+        self.assertEqual(waits, [])
+        self.assertIn("rate limit reached", str(raised.exception))
+        self.assertIn(rt.time.strftime("%Y-%m-%dT%H:%M", rt.time.gmtime(reset + 1)), str(raised.exception))
+
+    def test_retries_are_bounded(self):
+        github, calls, waits = self.github([http_error(429, {"retry-after": "1"})] * (rt.GITHUB_RETRIES + 1))
+        self.assertRaises(rt.GitHubRateLimited, github.request, "GET", "pulls/1")
+        self.assertEqual(len(calls), rt.GITHUB_RETRIES + 1)
+        self.assertEqual(len(waits), rt.GITHUB_RETRIES)
+
+    def test_a_rate_limit_is_not_swallowed_as_a_missing_answer(self):
+        github, _, _ = self.github([http_error(429, {"retry-after": "3600"})])
+        self.assertRaises(rt.GitHubRateLimited, github.permission, "someone")
+
+    def test_a_permission_403_is_not_retried(self):
+        github, calls, waits = self.github([http_error(403)])
+        with self.assertRaises(rt.urllib.error.HTTPError):
+            github.request("GET", "pulls/1")
+        self.assertEqual((len(calls), waits), (1, []))
+
+
 class FakeGitHub:
     def __init__(self, existing):
         self.existing = existing
