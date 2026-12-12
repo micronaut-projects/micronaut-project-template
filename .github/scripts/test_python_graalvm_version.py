@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for python-graalvm-version.py. Run with: python3 .github/scripts/test_python_graalvm_version.py"""
+import http.client
 import importlib.util
 import io
 import os
@@ -187,6 +188,12 @@ class FetchTest(unittest.TestCase):
     def test_retries_mirror_before_falling_back(self):
         error = urllib.error.URLError("timed out")
         urlopen = self.urlopen({self.MIRRORED_POM: [error, error, error], RELEASE_POM: ["central"]})
+        self.assertEqual("central", pgv.fetch(RELEASE_POM, urlopen))
+        self.assertEqual([self.MIRRORED_POM] * 3 + [RELEASE_POM], self.requests)
+
+    def test_falls_back_to_central_when_mirror_cuts_responses_short(self):
+        short = http.client.IncompleteRead(b"<proj", 100)
+        urlopen = self.urlopen({self.MIRRORED_POM: [short, short, short], RELEASE_POM: ["central"]})
         self.assertEqual("central", pgv.fetch(RELEASE_POM, urlopen))
         self.assertEqual([self.MIRRORED_POM] * 3 + [RELEASE_POM], self.requests)
 

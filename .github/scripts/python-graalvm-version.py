@@ -15,6 +15,7 @@ different GraalPy lines, so the version is read from the repository. In order:
 Writes version=<GraalVM version> and java-version=<JDK feature version> to $GITHUB_OUTPUT when it is set, and
 prints them otherwise. Run from the root of the repository.
 """
+import http.client
 import os
 import re
 import sys
@@ -56,7 +57,8 @@ def fetch(url, urlopen=urllib.request.urlopen):
                 if e.code == 404:
                     # Missing, or not on the mirror yet: asking the same server again will not change that
                     break
-            except OSError as e:
+            except (OSError, http.client.HTTPException) as e:
+                # HTTPException covers a response cut short (IncompleteRead), which is not an OSError
                 last = e
         errors.append(f"{source}: {last}")
     raise ResolutionError(f"Cannot download {url} ({'; '.join(errors)}). Set {PROPERTY} in gradle.properties.")
