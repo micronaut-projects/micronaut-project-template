@@ -275,6 +275,50 @@ class RulesTest(unittest.TestCase):
         finally:
             rt.ask_jev = original
 
+    GRADLE_PATCH = """| Package | Update | Change |
+|---|---|---|
+| [gradle](https://gradle.org) | patch | `9.9.3` → `9.9.4` |
+"""
+    WRAPPER_PROPERTIES = {
+        "filename": "gradle/wrapper/gradle-wrapper.properties", "status": "modified",
+        "patch": "@@ -1,6 +1,6 @@\n distributionBase=GRADLE_USER_HOME\n distributionPath=wrapper/dists\n"
+                 "-distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.3-bin.zip\n"
+                 "+distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.4-bin.zip\n networkTimeout=10000"}
+
+    def renovate(self, files, body=None):
+        return rt.classify({"user": {"login": "renovate[bot]", "type": "Bot"}, "body": body or self.GRADLE_PATCH},
+                           set(), files, EMPTY)
+
+    def test_renovate_gradle_wrapper_update_takes_its_update_type(self):
+        # micronaut-aws#2642: Renovate's Gradle 9.9.3 -> 9.9.4 patch was T2 for the wrapper path alone.
+        patch = self.renovate([self.WRAPPER_PROPERTIES])
+        self.assertEqual(patch["tier"], "T0")
+        self.assertIn("Gradle wrapper update from services.gradle.org", patch["reasons"][-1])
+        checksum = dict(self.WRAPPER_PROPERTIES, patch=self.WRAPPER_PROPERTIES["patch"] + "\n+distributionSha256Sum=" + "a" * 64)
+        regenerated = [checksum, {"filename": "gradle/wrapper/gradle-wrapper.jar", "status": "modified"},
+                       {"filename": "gradlew", "status": "modified", "patch": "+# line"}]
+        self.assertEqual(self.renovate(regenerated)["tier"], "T0")
+        minor = self.renovate([self.WRAPPER_PROPERTIES], self.GRADLE_PATCH.replace("patch", "minor"))
+        self.assertEqual(minor["tier"], "T1")
+
+    def test_other_wrapper_changes_stay_t2(self):
+        elsewhere = dict(self.WRAPPER_PROPERTIES, patch=self.WRAPPER_PROPERTIES["patch"].replace(
+            "+distributionUrl=https\\://services.gradle.org", "+distributionUrl=https\\://example.com"))
+        self.assertEqual(self.renovate([elsewhere])["tier"], "T2")
+        extra = dict(self.WRAPPER_PROPERTIES, patch=self.WRAPPER_PROPERTIES["patch"] + "\n+distributionPath=/tmp")
+        self.assertEqual(self.renovate([extra])["tier"], "T2")
+        self.assertEqual(self.renovate([self.WRAPPER_PROPERTIES, {"filename": ".github/workflows/ci.yml"}])["tier"], "T2")
+        self.assertEqual(self.renovate([{"filename": "gradle/wrapper/gradle-wrapper.jar", "status": "modified"}])["tier"], "T2")
+        self.assertEqual(self.renovate([dict(self.WRAPPER_PROPERTIES, status="added")])["tier"], "T2")
+        self.assertEqual(self.renovate([dict(self.WRAPPER_PROPERTIES, patch=None)])["tier"], "T2")
+        self.assertEqual(self.renovate([self.WRAPPER_PROPERTIES], "no table")["tier"], "T2")
+        person = rt.classify({"user": {"login": "someone"}, "body": self.GRADLE_PATCH}, set(), [self.WRAPPER_PROPERTIES],
+                             EMPTY, use_jev=False)
+        self.assertEqual(person["tier"], "T2")
+        sync = rt.classify({"user": {"login": "micronaut-build"}, "body": self.GRADLE_PATCH}, set(),
+                           [self.WRAPPER_PROPERTIES], EMPTY)
+        self.assertEqual(sync["tier"], "T2")
+
     def test_cached_answer_is_reused_while_the_fingerprint_matches(self):
         calls, sleeps = [], []
         original_ask, original_sleep = rt.ask_jev, rt.time.sleep

@@ -221,7 +221,8 @@ REPOSITORY_RULES = ".github/risk-tiers.toml"
 # in every repository, and no rules file can remove them.
 CLASSIFIER_PATHS = [GLOBAL_RULES, REPOSITORY_RULES, ".github/scripts/risk-tier.py", ".github/workflows/risk-tier.yml"]
 # What CI, releases and the build run: a change here can reach secrets or published artifacts without touching main
-# sources. T2 in every repository too, including updates by bots such as Renovate.
+# sources. T2 in every repository too, including updates by bots, except a Renovate Gradle wrapper update from
+# services.gradle.org, which takes its update type (see renovate_wrapper_files).
 SUPPLY_CHAIN_PATHS = [".github/workflows/**", ".github/actions/**", ".github/scripts/**", ".github/CODEOWNERS",
                       "/CODEOWNERS", "docs/CODEOWNERS", ".github/renovate-global.json",
                       "buildSrc/**", "gradle/wrapper/**", "gradlew", "gradlew.bat", "settings.gradle",
@@ -575,6 +576,37 @@ def renovate_tier(body, rules):
     return tier, f"Renovate {'update' if len(updates) == 1 else f'{len(updates)} updates'}: {', '.join(named)}"
 
 
+# The files a Gradle wrapper update changes. They are supply-chain paths, T2 for everyone else, but a Renovate update
+# of them takes the tier of its update type (see renovate_wrapper_files).
+GRADLE_WRAPPER_FILES = ("gradle/wrapper/gradle-wrapper.properties", "gradle/wrapper/gradle-wrapper.jar", "gradlew",
+                        "gradlew.bat")
+GRADLE_WRAPPER_PROPERTY_LINE = re.compile(
+    r"distributionUrl=https\\?://services\.gradle\.org/distributions/gradle-[0-9A-Za-z.+-]+-(?:bin|all)\.zip"
+    r"|distributionSha256Sum=[0-9a-f]{64}")
+
+
+def renovate_wrapper_files(files):
+    """The Gradle wrapper files of a Renovate pull request that take its update type instead of T2: all of them when
+    it changes no other supply-chain path, every wrapper file is changed in place, and the only lines it adds to
+    gradle-wrapper.properties point the distribution at services.gradle.org or set its checksum. Otherwise none, so a
+    push that points the build elsewhere keeps the wrapper T2."""
+    wrapper = [change for change in files if change["filename"] in GRADLE_WRAPPER_FILES]
+    if not wrapper or any(change.get("previous_filename") or change.get("status") not in ("modified", "changed")
+                          for change in wrapper):
+        return []
+    others = [change["filename"] for change in files if change["filename"] not in GRADLE_WRAPPER_FILES]
+    if any(matches_any(path, PROTECTED_PATHS) for path in others):
+        return []
+    properties = next((change for change in wrapper if change["filename"] == GRADLE_WRAPPER_FILES[0]), None)
+    if properties is None or properties.get("patch") is None:
+        return []
+    added = [line[1:].strip() for line in properties["patch"].splitlines()
+             if line.startswith("+") and not line.startswith("+++")]
+    if not added or not all(GRADLE_WRAPPER_PROPERTY_LINE.fullmatch(line) for line in added):
+        return []
+    return [change["filename"] for change in wrapper]
+
+
 def fingerprint(pull_request, files, rules):
     """What decides whether Jev must be asked again: the title, the description, the set of changed files and the
     model. A push that only changes lines of files the pull request already changed keeps the same fingerprint."""
@@ -599,7 +631,12 @@ def classify(pull_request, labels, files, rules, use_jev=True, previous=None, ca
     if bot:
         renovate_bot = bot in rules.get("bots", {}).get("renovate", {}).get("logins", [])
         renovate = renovate_tier(body, rules) if renovate_bot else None
-        result = compute(changed_paths(files), labels, body, rules, fixed=renovate)
+        paths = changed_paths(files)
+        wrapper = renovate_wrapper_files(files) if renovate else []
+        result = compute([path for path in paths if path not in wrapper], labels, body, rules, fixed=renovate)
+        if wrapper:
+            result["reasons"].append("a Gradle wrapper update from services.gradle.org, so the wrapper files take "
+                                     "Renovate's update type")
         result["bot"] = bot
         renovate_type = rules.get("bots", {}).get("renovate", {}).get("type") if renovate_bot else None
         if ask_type and renovate_type and renovate_type not in UNSET_TYPES:
@@ -677,7 +714,9 @@ def compute(paths, labels, body, rules, jev=None, fixed=None):
     t2_files = [path for path in paths if matches_any(path, tier_paths(rules, "T2"))]
     if t2_files and tier != "T2":
         tier = "T2"
-        reasons.append(f"{len(t2_files)} changed file(s) are in the repository's T2 areas")
+        built_in = [path for path in t2_files if matches_any(path, PROTECTED_PATHS)]
+        reasons.append(f"`{built_in[0]}` is a CI, build or classifier file, which is always T2" if built_in
+                       else f"{len(t2_files)} changed file(s) are in the repository's T2 areas")
     t2_labels = sorted(set(rules["tiers"]["T2"].get("labels", [])) & set(labels))
     if t2_labels and tier != "T2":
         tier = "T2"

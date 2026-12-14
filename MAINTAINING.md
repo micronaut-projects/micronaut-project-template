@@ -176,7 +176,9 @@ A row that still lists several options, or is missing, counts as not declared.
   `.github/actions/**`, `.github/scripts/**`, `CODEOWNERS` in any of its three places, `buildSrc/**`, `gradle/wrapper/**`, `gradlew*`,
   `settings.gradle*`). No rules file can remove them, and a pull request's own copies of these files never classify
   it: the app runs the template's script, at a commit it pins, and the template's global rules. Renovate updates to GitHub Actions
-  or the Gradle wrapper are therefore T2.
+  are therefore T2. The one exception is a Renovate update of the Gradle wrapper that only points the distribution at
+  services.gradle.org (and sets its checksum) and touches no other of these paths: it takes the tier of its update type,
+  so a patch release of Gradle is T0. A wrapper change by anyone else, or any other line in it, stays T2.
 
   Jev can raise the tier the path rules give, but not lower it: main sources stay at least T1 whatever it answers.
   Anyone who can label may relabel a pull request to a higher tier. Only people with write access may relabel it
