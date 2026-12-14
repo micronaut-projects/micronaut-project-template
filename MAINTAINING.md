@@ -498,9 +498,9 @@ rulesets:
   the last job of the synced `gradle.yml`, and fails when any other Java CI job fails, so changing the JDK matrix never
   breaks the rule. The ruleset is only applied once the repo's `gradle.yml` has that job, so a repo whose sync pull
   request is not merged, or that keeps its own `gradle.yml`, is not blocked.
-* "Micronaut review policy" requires the `review-policy` check (see "Review policy") from the Cliponaut app on the
-  default branch, once the repo's `gradle.yml` has the `Java CI passed` job. The check passes in repos that do not
-  enforce the policy.
+* "Micronaut review policy" requires the `required-reviews` commit status (see "Review policy") from the Cliponaut app
+  on the default branch, once the repo's `gradle.yml` has the `Java CI passed` job. The status passes in repos that do
+  not enforce the policy.
 
 Organisation and repository admins can bypass all three. These are the only branch rules: the sync deletes every other
 ruleset of a repo and every classic branch protection rule, so a rule added by hand in one repo is gone the next
