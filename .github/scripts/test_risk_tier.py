@@ -2547,10 +2547,10 @@ class FakeEventGitHub:
 
 
 class RunEventAiTierTest(unittest.TestCase):
-    def run_event(self, github, state):
+    def run_event(self, github, state, pr_body=""):
         import tempfile
         with tempfile.TemporaryDirectory() as directory:
-            pull_request = {"number": 7, "title": "Develocity server rename", "body": "", "user": {"login": "sdelamo"},
+            pull_request = {"number": 7, "title": "Develocity server rename", "body": pr_body, "user": {"login": "sdelamo"},
                             "head": {"sha": "head"}, "base": {"ref": "8.3.x"},
                             "labels": [{"name": "risk-tier: T2"}]}
             event_path = os.path.join(directory, "event.json")
@@ -2582,9 +2582,9 @@ class RunEventAiTierTest(unittest.TestCase):
 
     STATE = None
 
-    def cached(self):
+    def cached(self, pr_body=""):
         files = [{"filename": "settings.gradle.kts"}, {"filename": "plugins/src/main/java/Develocity.java"}]
-        pull_request = {"title": "Develocity server rename", "body": ""}
+        pull_request = {"title": "Develocity server rename", "body": pr_body}
         return {"fingerprint": rt.fingerprint(pull_request, files, EMPTY), "answer": jev("T1", t1=0.47, t2=0.34)}
 
     def test_ai_approval_lowers_to_t0_and_is_remembered(self):
@@ -2601,6 +2601,15 @@ class RunEventAiTierTest(unittest.TestCase):
         code, saved, outcome = self.run_event(github, state)
         self.assertEqual(github.added, [])
         self.assertNotIn("ai", saved)
+
+    def test_declared_tier_below_the_classified_one_passes(self):
+        declared = body(tier="T0")
+        github = FakeEventGitHub([tier_review("APPROVED", body=tier_marker("T1", "changes the build plugin"))])
+        code, saved, outcome = self.run_event(github, self.cached(declared), declared)
+        self.assertEqual(code, 0)
+        self.assertEqual(outcome["conclusion"], "success")
+        self.assertEqual(outcome["title"], "Risk tier T1")
+        self.assertIn("The review declaration says T0; the classified tier T1 applies.", outcome["summary"])
 
 if __name__ == "__main__":
     unittest.main()
