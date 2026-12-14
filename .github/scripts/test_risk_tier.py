@@ -2398,7 +2398,9 @@ class FakeAutomergeGitHub:
             entries = [{key: value for key, value in status.items() if key != "creator"} for status in self.statuses]
             return {"total_count": len(entries), "statuses": entries[(page - 1) * 100:page * 100]}, ""
         if "/statuses?" in path:
-            return list(reversed(self.statuses)) + list(self.listed), ""
+            listed = list(self.listed) + list(reversed(self.statuses))
+            page = int(path.rsplit("page=", 1)[1])
+            return listed[(page - 1) * 100:page * 100], ""
         if path.startswith("pulls/"):
             return (self.fresh or self.pulls[0]), ""
         raise AssertionError(path)
@@ -2459,6 +2461,15 @@ class RunAutomergeTest(unittest.TestCase):
         self.assertEqual(rt.review_policy_state([], statuses)[0], "passed")
         github = FakeAutomergeGitHub([t0_pull()], [ai_review()], [], statuses=[dict(status, creator={"login": "x"})])
         self.assertEqual(rt.review_policy_state([], rt.commit_statuses(github, "head"))[0], "waiting")
+        # The newest review status is on the second page of the list, behind 100 statuses of another context.
+        github = FakeAutomergeGitHub([t0_pull()], [ai_review()], [], statuses=[status])
+        github.listed = [{"context": "license/cla", "state": "success"}] * 100
+        self.assertEqual(rt.review_policy_state([], rt.commit_statuses(github, "head"))[0], "passed")
+
+    def test_a_review_status_set_by_someone_else_never_falls_back_to_the_old_check(self):
+        forged = {"context": rt.REVIEW_STATUS_CONTEXT, "state": "success", "creator": {"login": "someone"}}
+        self.assertEqual(rt.review_policy_state(GREEN, [forged]),
+                         ("waiting", f"{rt.REVIEW_STATUS_CONTEXT} not set by the app"))
 
     def test_classic_required_check_must_run(self):
         github = FakeAutomergeGitHub([t0_pull()], [ai_review()], GREEN)

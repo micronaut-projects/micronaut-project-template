@@ -247,6 +247,8 @@ CLIPONAUT_APP_ID = 5956191
 # The commit status the Cliponaut app posts for the review policy, which the rulesets require from the app. A status
 # reads as a gate ("Waiting for 1 maintainer approval"), where an in-progress check run read as a job still running.
 REVIEW_STATUS_CONTEXT = "required-reviews"
+# Pages of the list of statuses read to find the newest review status: GitHub keeps at most 1000 per context.
+STATUS_LIST_PAGES = 10
 # Commit status descriptions are cut at 140 characters by GitHub.
 STATUS_DESCRIPTION_LIMIT = 140
 # The check run older versions of the app posted for the review policy instead. Either one met counts for T0
@@ -2276,13 +2278,15 @@ def review_policy_state(check_runs, statuses):
     older versions of the app posted (newest run of the Cliponaut app). Only success counts: a skipped or neutral check
     run did no work, and a status counts only when the app set it."""
     app = (os.environ.get("RISK_TIER_ACTOR") or "cliponaut[bot]").strip().lower()
-    own = [status for status in statuses if status.get("context") == REVIEW_STATUS_CONTEXT
-           and ((status.get("creator") or {}).get("login") or "").lower() == app]
-    if own:
-        state = own[0].get("state")
-        if state == "success":
+    review = [status for status in statuses if status.get("context") == REVIEW_STATUS_CONTEXT]
+    if review:
+        # Any review status, whoever set it, rules out the older check run: only the app's own status can pass.
+        status = review[0]
+        if ((status.get("creator") or {}).get("login") or "").lower() != app:
+            return "waiting", f"{REVIEW_STATUS_CONTEXT} not set by the app"
+        if status.get("state") == "success":
             return "passed", f"{REVIEW_STATUS_CONTEXT} met"
-        if state == "pending":
+        if status.get("state") == "pending":
             return "waiting", f"{REVIEW_STATUS_CONTEXT} not met yet"
         return "failed", f"{REVIEW_STATUS_CONTEXT} did not succeed"
     runs = [run for run in check_runs if run.get("name") == REVIEW_CHECK_NAME
@@ -2292,8 +2296,6 @@ def review_policy_state(check_runs, statuses):
         if run.get("conclusion") == "success":
             return "passed", f"{REVIEW_CHECK_NAME} met"
         return "failed", f"{REVIEW_CHECK_NAME} did not succeed"
-    if any(status.get("context") == REVIEW_STATUS_CONTEXT for status in statuses):
-        return "waiting", f"{REVIEW_STATUS_CONTEXT} not set by the app"
     return "waiting", (f"{REVIEW_CHECK_NAME} not met yet" if run else f"{REVIEW_CHECK_NAME} not reported yet")
 
 
@@ -2322,10 +2324,18 @@ def commit_statuses(github, sha):
             break
         page += 1
     if any(status.get("context") == REVIEW_STATUS_CONTEXT for status in statuses):
-        listed, _ = github.request("GET", f"commits/{sha}/statuses?per_page=100")
-        newest = next((status for status in (listed or []) if status.get("context") == REVIEW_STATUS_CONTEXT), None)
-        statuses = [dict(status, creator=(newest or {}).get("creator")) if status.get("context") == REVIEW_STATUS_CONTEXT
-                    else status for status in statuses]
+        # The newest entry of the list replaces the combined one whole, so its state and creator come from one record.
+        newest, page = None, 1
+        while newest is None and page <= STATUS_LIST_PAGES:
+            listed, _ = github.request("GET", f"commits/{sha}/statuses?per_page=100&page={page}")
+            listed = listed or []
+            newest = next((status for status in listed if status.get("context") == REVIEW_STATUS_CONTEXT), None)
+            if len(listed) < 100:
+                break
+            page += 1
+        statuses = [status for status in statuses if status.get("context") != REVIEW_STATUS_CONTEXT]
+        # Not found in the list: the entry stays, without a creator, so the review policy counts as not set by the app.
+        statuses.append(newest or {"context": REVIEW_STATUS_CONTEXT, "state": "pending"})
     return statuses
 
 
