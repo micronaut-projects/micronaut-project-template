@@ -588,7 +588,7 @@ GRADLE_DISTRIBUTION_CHECKSUM = re.compile(r"distributionSha256Sum=[0-9a-f]{64}")
 def renovate_wrapper_update(files, rules):
     """The tier and reason for a Renovate pull request whose only supply-chain change is a Gradle distribution update in
     gradle-wrapper.properties, or None. It applies when the file is changed in place and its patch replaces exactly one
-    services.gradle.org ``distributionUrl`` with another, and at most the ``distributionSha256Sum`` with another
+    services.gradle.org ``distributionUrl`` with one of a higher Gradle version, and at most the ``distributionSha256Sum`` with another
     (never dropping it). The tier is that of the update type the two versions make ([bots.renovate] update_tiers), so a
     description that names a smaller update than the wrapper makes cannot lower it."""
     if any(change["filename"] != GRADLE_WRAPPER_PROPERTIES and matches_any(change["filename"], PROTECTED_PATHS)
@@ -598,9 +598,10 @@ def renovate_wrapper_update(files, rules):
     if (properties is None or properties.get("previous_filename") or properties.get("status") not in ("modified", "changed")
             or properties.get("patch") is None):
         return None
+    # GitHub's patch of one file has no "---"/"+++" headers, so every line starting with + or - is content.
     lines = properties["patch"].splitlines()
-    added = [line[1:].strip() for line in lines if line.startswith("+") and not line.startswith("+++")]
-    removed = [line[1:].strip() for line in lines if line.startswith("-") and not line.startswith("---")]
+    added = [line[1:].strip() for line in lines if line.startswith("+")]
+    removed = [line[1:].strip() for line in lines if line.startswith("-")]
     added_urls = [GRADLE_DISTRIBUTION_URL.fullmatch(line) for line in added if line.startswith("distributionUrl=")]
     removed_urls = [GRADLE_DISTRIBUTION_URL.fullmatch(line) for line in removed if line.startswith("distributionUrl=")]
     added_sums = [line for line in added if GRADLE_DISTRIBUTION_CHECKSUM.fullmatch(line)]
@@ -610,6 +611,10 @@ def renovate_wrapper_update(files, rules):
             or len(added_sums) > 1 or len(removed_sums) > len(added_sums)):
         return None
     old, new = removed_urls[0].group(1), added_urls[0].group(1)
+    old_numbers, new_numbers = ([int(number) for number in re.findall(r"\d+", version)] for version in (old, new))
+    if new_numbers <= old_numbers:
+        # A downgrade, or a move whose numbers do not go up (such as a release candidate of the same version).
+        return None
     update = version_update(old, new)
     tier = rules.get("bots", {}).get("renovate", {}).get("update_tiers", {}).get(update, "T2")
     return tier, f"a Gradle wrapper {update or 'unreadable'} update from services.gradle.org ({old} to {new})"

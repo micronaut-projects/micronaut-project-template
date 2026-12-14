@@ -317,7 +317,13 @@ class RulesTest(unittest.TestCase):
                         patch + "\n+distributionPath=/tmp",
                         patch + "\n-validateDistributionUrl=true",
                         patch + "\n-distributionSha256Sum=" + "a" * 64,
-                        patch.replace("+distributionUrl", " distributionUrl")):
+                        patch.replace("+distributionUrl", " distributionUrl"),
+                        # A rollback that the description calls a patch.
+                        patch.replace("9.9.3-bin", "9.9.X-bin").replace("9.9.4-bin", "9.9.3-bin").replace("9.9.X-bin", "9.9.4-bin"),
+                        patch.replace("9.9.4-bin", "9.9.3-bin"),
+                        # Content lines that look like diff headers are still content.
+                        patch + "\n+++evil=true",
+                        patch + "\n---distributionBase=GRADLE_USER_HOME"):
             self.assertEqual(self.renovate([self.properties(changed)])["tier"], "T2", changed)
         for files in ([self.WRAPPER_PROPERTIES, {"filename": ".github/workflows/ci.yml"}],
                       [self.WRAPPER_PROPERTIES, {"filename": "gradle/wrapper/gradle-wrapper.jar", "status": "modified"}],
