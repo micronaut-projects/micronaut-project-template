@@ -2041,7 +2041,7 @@ def failure_reason(failed, cancelled):
     if failed:
         return f"{name_list(failed)} failed"
     names = sorted(set(cancelled))
-    return f"{name_list(names)} {'were' if len(cancelled) > 1 else 'was'} cancelled"
+    return f"{name_list(names)} {'were' if len(names) > 1 else 'was'} cancelled"
 
 
 def checks_verdict(check_runs, statuses, required, must_succeed=()):
