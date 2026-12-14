@@ -50,8 +50,10 @@ hint per file, and ``replay --rules-only`` uses them alone, to compare.
 
 The script also reads the "Review declaration" of the pull request template, and labels the pull request with
 ``risk-tier: T0``, ``T1`` or ``T2`` and ``ai-use: none``, ``assisted`` or ``agent-generated``. The declared tier is
-only the author's estimate: when it is lower than the classified one, the classified tier applies and the check says
-so, but it still passes.
+only the author's estimate: when it is lower than the classified one, the classified tier applies and the summary
+says so. The Cliponaut app posts no check for ``event``: it keeps the summary, or why classification failed, in the
+state directory's ``classification.json``, and the ``review`` command shows it and waits until the latest commit has
+been classified.
 
 The tier from the rules and Jev is provisional. When the AI reviewer approves the head commit, its review can carry
 the tier it assessed (AI_TIER_MARKER), which becomes the tier, never below ai_tier_floor (see apply_ai_tier).
@@ -149,6 +151,33 @@ def remember_labels(names):
             json.dump(sorted(names), labels_file)
 
 
+def classification_path():
+    state_dir = os.environ.get("RISK_TIER_STATE")
+    return os.path.join(state_dir, "classification.json") if state_dir else None
+
+
+def remember_classification(head, summary_text=None, error=None):
+    """Records the last classification of the pull request, for the review-policy check to show: the head commit it
+    classified, and its summary or why it could not classify. There is no separate risk-tier check."""
+    path = classification_path()
+    if path and head:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as classification_file:
+            json.dump({"head": head, **({"summary": summary_text} if summary_text is not None else {}),
+                       **({"error": error} if error else {})}, classification_file)
+
+
+def remembered_classification():
+    """The last classification that remember_classification recorded, or None."""
+    path = classification_path()
+    try:
+        with open(path, encoding="utf-8") as classification_file:
+            answer = json.load(classification_file)
+        return answer if isinstance(answer, dict) and answer.get("head") else None
+    except (TypeError, OSError, ValueError):
+        return None
+
+
 def report(text, conclusion="success", title=None):
     """Prints a subcommand's summary, adds it to the Actions step summary, and, when RISK_TIER_RESULT names a file,
     writes it there as JSON with its check run conclusion (success, failure, neutral, or pending for a check left in
@@ -200,7 +229,7 @@ GITHUB_ACTIONS_APP_ID = 15368
 CLIPONAUT_APP_ID = 5956191
 # The checks a T0 pull request must have passed on its head commit, whatever the branch rules require, with the app
 # that must report them.
-AUTOMERGE_CHECKS = (("risk-tier", CLIPONAUT_APP_ID), ("review-policy", CLIPONAUT_APP_ID))
+AUTOMERGE_CHECKS = (("review-policy", CLIPONAUT_APP_ID),)
 # Repository permissions that may relabel a pull request to a lower tier. Anyone who can label may raise it.
 LOWERING_PERMISSIONS = {"admin", "maintain", "write"}
 
@@ -1245,8 +1274,23 @@ def cached_answer(github, number, state_path):
 
 
 def run_event(args):
+    """Classifies the pull request of the current event and labels it. The review-policy check shows the result; when
+    the classification fails, it records why, so that review-policy waits instead of passing on an old tier."""
     with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
         event = json.load(event_file)
+    head = ((event.get("pull_request") or {}).get("head") or {}).get("sha")
+    try:
+        return classify_event(args, event)
+    except GitHubRateLimited:
+        # Nothing was decided: the caller runs it again after the reset.
+        raise
+    except Exception as error:
+        if not args.dry_run:
+            remember_classification(head, error=f"{type(error).__name__}: {error}"[:1000])
+        raise
+
+
+def classify_event(args, event):
     pull_request = event["pull_request"]
     number = pull_request["number"]
     github = GitHub(os.environ.get("GITHUB_TOKEN"), os.environ["GITHUB_REPOSITORY"],
@@ -1316,6 +1360,8 @@ def run_event(args):
         remember_labels(wanted)
 
     text = summary(result, warnings)
+    if not args.dry_run:
+        remember_classification((pull_request.get("head") or {}).get("sha"), text)
     # The declaration is the author's estimate, never a reason to fail: the classified tier applies.
     report(text, "success", f"Risk tier {result['tier']}")
     return 0
@@ -1649,7 +1695,7 @@ def review_verdict(tier, paths, codeowners, approvers, blockers, ai=None, author
     if blockers:
         return False, [f"changes requested by {', '.join(sorted(blockers))}"]
     if tier is None:
-        return False, ["no risk tier yet: the risk-tier check labels the pull request first"]
+        return False, ["no risk tier yet: the app's classification labels the pull request first"]
     if ai is not None and not ai["reviewed"]:
         return False, [ai["reason"]]
     if ai is not None and ai.get("blocking"):
@@ -1813,6 +1859,17 @@ def review_pull_request(github, rules, number, request):
         passed, reasons = True, [f"opened by {author}, whose pull requests need no review (`[review] skip_authors`)"]
     else:
         passed, reasons = review_verdict(tier, paths, codeowners, approvers, blockers, ai, author)
+    # The classification of the latest commit sets the tier this check applies. A pull request classified before it
+    # was recorded has none: its label stands.
+    classification = remembered_classification()
+    if classification and head and not skipped and not pull_request.get("draft"):
+        if classification["head"] == head and classification.get("error"):
+            passed = False
+            reasons.insert(0, "the risk tier of the latest commit could not be classified, so the tier label may be "
+                              "out of date; this check runs again on the next push or label change")
+        elif classification["head"] != head:
+            passed = False
+            reasons.insert(0, "waiting for the risk tier of the latest commit")
 
     notes = []
     requested = [user["login"] for user in pull_request.get("requested_reviewers", [])]
@@ -1886,6 +1943,13 @@ def review_pull_request(github, rules, number, request):
         lines += ["The policy is not enforced in this repository yet (`[review] enforce`), so this check passes "
                   "either way.", ""]
     lines += [f"> [!NOTE]\n> {note}\n" for note in notes]
+    if classification and classification.get("error") and classification["head"] == head:
+        lines += ["<details><summary>Why the risk tier could not be classified</summary>\n", "```",
+                  classification["error"], "```", "\n</details>\n"]
+    elif classification and classification.get("summary"):
+        why = classification["summary"].split("\n", 1)[1].strip() if classification["summary"].startswith("## ") \
+            else classification["summary"]
+        lines += [f"<details><summary>Why {tier or 'this'} risk tier</summary>\n", why, "\n</details>\n"]
     return passed, reasons, "\n".join(lines)
 
 
@@ -2111,7 +2175,7 @@ def t0_merge_verdict(pull_request, paths, reviews, check_runs, statuses, require
     labelled_by = (relabel_actor(events, labels, TIER_LABELS["T0"]) or "").lower()
     if not own_label(labelled_by, TIER_LABELS["T0"]) and (not labelled_by or labelled_by == author
                                                           or not may_approve(labelled_by)):
-        return "skip", f"labelled T0 by {labelled_by or 'nobody known'}, not by the risk-tier check or another maintainer"
+        return "skip", f"labelled T0 by {labelled_by or 'nobody known'}, not by the classification or another maintainer"
     ai_reviewers = review_rules(rules)["ai_reviewers"]
     own = author in ai_reviewers
     if bot_author(user, rules) and not own:

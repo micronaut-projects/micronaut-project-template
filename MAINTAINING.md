@@ -131,11 +131,13 @@ A row that still lists several options, or is missing, counts as not declared.
   workflow takes the highest tier that reaches `round_up_at`, so an unsure answer rounds up. Jev also answers whether
   the diff changes public API, as the rules define it, and whether it breaks users. Either at `diff_t2_at` or more
   makes the pull request T2, and these answers never lower a tier. They are an early warning: the build's binary
-  compatibility check stays the definitive test for binary breaks. A declared tier lower than the classified one is
-  only noted in the summary: the classified tier applies and the check passes. The `risk-tier` check fails when Jev
-  cannot be reached, the `TYPESAFE_API_KEY` organisation secret is missing or the rules are invalid: it never guesses
-  a tier. The check's summary names the model version and the rule
-  files, and the tier that path rules alone give.
+  compatibility check stays the definitive test for binary breaks. There is no separate risk-tier check: the
+  label is the classification of record, and the `review-policy` check shows why the pull request got its tier (the
+  model version, the rule files and the tier that path rules alone give) in a collapsed section. A declared tier lower
+  than the classified one is only noted there: the classified tier applies. When the latest commit cannot be classified,
+  because Jev cannot be reached, the `TYPESAFE_API_KEY` organisation secret is missing or the rules are invalid,
+  `review-policy` stays pending and says why: it never guesses a tier. It also waits until the latest commit has been
+  classified.
 
   Draft pull requests are not classified: the app skips them and runs when a pull request is marked ready for
   review. Bots are never sent to Jev. A Renovate pull request gets the tier of the update it makes, read from the update
@@ -145,13 +147,13 @@ A row that still lists several options, or is missing, counts as not declared.
   request, and not again while the title, the description and the set of changed files stay the same: its last answer
   is kept by the app, so a push that only edits files the pull request already changed reuses it. After a
   push the app waits `debounce_seconds` (3 minutes by default, 0 turns it off) before asking Jev, and a newer push
-  cancels the wait, so a burst of pushes costs one call. The check stays pending during the wait.
+  cancels the wait, so a burst of pushes costs one call. `review-policy` stays pending during the wait.
 
   The rules are in two TOML files with the same format:
 
   * `.github/risk-tiers.global.toml`, the rules for every repository. It lives only in this template and is not
     synced: the workflow fetches it from this repository's `master` on every run, so a merged change applies
-    everywhere at once, and the check fails if it cannot be fetched.
+    everywhere at once, and classification fails if it cannot be fetched.
   * `.github/risk-tiers.toml`, optional and kept in each repository, never synced. Its values overwrite the global
     ones: tables merge key by key, and any other value it sets, lists included, replaces the global one. A repository
     that sets `[tiers.T0] paths`, for example, must list every T0 glob it wants.
@@ -199,8 +201,8 @@ A row that still lists several options, or is missing, counts as not declared.
     merges such a pull request.
 
   The assessment holds only while the AI reviewer's last verdict approves the head commit: a change request, a dismissed
-  approval or a push with new changes brings back the provisional tier until the next approval. The risk-tier check
-  says who changed the tier, from what, and why. A maintainer's relabel still wins over the AI reviewer's tier. The
+  approval or a push with new changes brings back the provisional tier until the next approval. The `review-policy`
+  check says who changed the tier, from what, and why. A maintainer's relabel still wins over the AI reviewer's tier. The
   workflow keeps any `risk-tier:` or `ai-use:` label that someone else added and only replaces its own.
 
   The same Jev request also picks the pull request's `type:` label, so typing costs no extra call. Jev chooses
@@ -334,7 +336,7 @@ When a pull request's checks finish, the Cliponaut app merges it if it is a T0 p
 `[automerge] repositories` in `.github/risk-tiers.global.toml` lists, by name or shell-style pattern: `"*"`, every
 repo of the organisation. Only the template's list counts, so a repo cannot change it. A pull request merges, squashed, when:
 
-* its only tier label is `risk-tier: T0`, added by the risk-tier check or by a maintainer other than the author, and
+* its only tier label is `risk-tier: T0`, added by the Cliponaut app's classification or by a maintainer other than the author, and
   it is not a draft;
 * its author has write access and is not a bot (Renovate and the files sync merge their own pull requests), or it is
   one of `[review] ai_reviewers`, opened by an agent;
@@ -343,7 +345,7 @@ repo of the organisation. Only the template's list counts, so a repo cannot chan
 * the AI reviewer's last verdict, by one of `[review] ai_reviewers`, approves its head commit, or an earlier commit
   with exactly the same changes. A comment is not an approval, and a push after the approval waits for a new one. On
   the AI reviewer's own pull requests, its `[review] ai_checks` check run on the head commit succeeded instead;
-* `risk-tier` and `review-policy` from the Cliponaut app succeeded (skipped or neutral is not enough), the checks that the branch's rulesets or
+* `review-policy` from the Cliponaut app succeeded (skipped or neutral is not enough), the checks that the branch's rulesets or
   classic protection require passed, each from the app they name, and every other check and commit status on the head
   commit passed. The checks are read again just before merging.
 

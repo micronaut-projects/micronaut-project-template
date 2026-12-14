@@ -1442,9 +1442,14 @@ class FakeReviewGitHub:
 
 
 class RunReviewTest(unittest.TestCase):
-    def run_review(self, github, enforce, request=True, tier="T1", extra_rules=""):
+    def run_review(self, github, enforce, request=True, tier="T1", extra_rules="", classification=None, result=None):
         import tempfile
         with tempfile.TemporaryDirectory() as directory:
+            state_dir = os.path.join(directory, "state")
+            os.makedirs(state_dir)
+            if classification is not None:
+                with open(os.path.join(state_dir, "classification.json"), "w") as classification_file:
+                    json.dump(classification, classification_file)
             event_path = os.path.join(directory, "event.json")
             with open(event_path, "w") as event_file:
                 json.dump({"pull_request": {"number": 7}}, event_file)
@@ -1454,13 +1459,20 @@ class RunReviewTest(unittest.TestCase):
             github.pull_request.setdefault("labels", [{"name": f"risk-tier: {tier}"}])
             original, rt.GitHub = rt.GitHub, lambda *args: github
             environment = dict(os.environ)
-            os.environ.update({"GITHUB_EVENT_PATH": event_path, "GITHUB_REPOSITORY": "micronaut-projects/x"})
+            os.environ.update({"GITHUB_EVENT_PATH": event_path, "GITHUB_REPOSITORY": "micronaut-projects/x",
+                               "RISK_TIER_STATE": state_dir})
+            if result is not None:
+                os.environ["RISK_TIER_RESULT"] = os.path.join(directory, "result.json")
             os.environ.pop("GITHUB_STEP_SUMMARY", None)
             cwd = os.getcwd()
             os.chdir(directory)
             try:
                 args = ["--rules", _GLOBAL, "--repository-rules", repository_rules, "review"]
-                return rt.main(args + (["--request"] if request else []))
+                code = rt.main(args + (["--request"] if request else []))
+                if result is not None:
+                    with open(os.path.join(directory, "result.json")) as result_file:
+                        result.update(json.load(result_file))
+                return code
             finally:
                 os.chdir(cwd)
                 rt.GitHub = original
@@ -1475,6 +1487,39 @@ class RunReviewTest(unittest.TestCase):
                                          extra_rules="require_ai_pass = false\n"), 0)
         self.assertEqual(self.run_review(FakeReviewGitHub(dict(pull), approved, ["a/src/main/A.java"]),
                                          enforce=True), 1)
+
+    def approved_pull(self):
+        pull = {"user": {"login": "someone"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
+        reviews = [{"user": {"login": "committer"}, "state": "APPROVED", "commit_id": HEAD}]
+        return FakeReviewGitHub(pull, reviews, ["a/src/main/A.java"])
+
+    def test_review_policy_shows_why_the_tier(self):
+        result = {}
+        classification = {"head": HEAD, "summary": "## Risk tier: T1\n\nWhy: 1 changed file(s) are T1 by the path rules."}
+        self.assertEqual(self.run_review(self.approved_pull(), enforce=True, extra_rules="require_ai_pass = false\n",
+                                         classification=classification, result=result), 0)
+        self.assertIn("<details><summary>Why T1 risk tier</summary>", result["summary"])
+        self.assertIn("Why: 1 changed file(s) are T1 by the path rules.", result["summary"])
+        self.assertNotIn("## Risk tier", result["summary"])
+
+    def test_review_policy_waits_when_the_latest_commit_could_not_be_classified(self):
+        result = {}
+        self.assertEqual(self.run_review(self.approved_pull(), enforce=True, extra_rules="require_ai_pass = false\n",
+                                         classification={"head": HEAD, "error": "RuntimeError: Jev did not answer"},
+                                         result=result), 1)
+        self.assertEqual(result["conclusion"], "pending")
+        self.assertIn("could not be classified", result["title"])
+        self.assertIn("RuntimeError: Jev did not answer", result["summary"])
+
+    def test_review_policy_waits_for_the_classification_of_a_new_push(self):
+        result = {}
+        self.assertEqual(self.run_review(self.approved_pull(), enforce=True, extra_rules="require_ai_pass = false\n",
+                                         classification={"head": "older", "summary": "## Risk tier: T0\n\nWhy: docs."},
+                                         result=result), 1)
+        self.assertIn("waiting for the risk tier of the latest commit", result["title"])
+
+    def test_review_policy_without_a_recorded_classification_keeps_the_label(self):
+        self.assertEqual(self.run_review(self.approved_pull(), enforce=True, extra_rules="require_ai_pass = false\n"), 0)
 
     def test_files_sync_pull_request_needs_no_review(self):
         github = FakeReviewGitHub({"user": {"login": "micronaut-build"}, "requested_reviewers": [],
@@ -1857,7 +1902,7 @@ def passed(*names, app=rt.GITHUB_ACTIONS_APP_ID):
             for index, name in enumerate(names)]
 
 
-GREEN = passed("risk-tier", "review-policy", app=rt.CLIPONAUT_APP_ID) + passed("build (25)")
+GREEN = passed("review-policy", app=rt.CLIPONAUT_APP_ID) + passed("build (25)")
 
 
 class SameChangesTest(unittest.TestCase):
@@ -2099,15 +2144,14 @@ class AutomergeTest(unittest.TestCase):
                          "waiting")
         self.assertEqual(self.verdict(runs=GREEN + passed("Java CI passed"),
                                       required=[("Java CI passed", rt.GITHUB_ACTIONS_APP_ID)])[0], "merge")
-        self.assertEqual(self.verdict(runs=passed("risk-tier", app=rt.CLIPONAUT_APP_ID) + passed("build (25)")
-                                      + passed("review-policy", app=999))[0], "waiting")
-        # The policy checks come from the Cliponaut app now: an Actions job of the same name does not count.
-        self.assertEqual(self.verdict(runs=passed("risk-tier", "review-policy", "build (25)"))[0], "waiting")
+        self.assertEqual(self.verdict(runs=passed("build (25)") + passed("review-policy", app=999))[0], "waiting")
+        # The policy check comes from the Cliponaut app now: an Actions job of the same name does not count.
+        self.assertEqual(self.verdict(runs=passed("review-policy", "build (25)"))[0], "waiting")
         self.assertEqual(self.verdict(statuses=[{"context": "license/cla", "state": "success"}],
                                       required=[("license/cla", None)])[0], "merge")
 
     def test_policy_checks_must_succeed_not_skip(self):
-        skipped = [dict(run, conclusion="skipped") if run["name"] == "risk-tier" else run for run in GREEN]
+        skipped = [dict(run, conclusion="skipped") if run["name"] == "review-policy" else run for run in GREEN]
         self.assertEqual(self.verdict(runs=skipped)[0], "skip")
         neutral = [dict(run, conclusion="neutral") if run["name"] == "review-policy" else run for run in GREEN]
         self.assertEqual(self.verdict(runs=neutral)[0], "skip")
@@ -2198,8 +2242,7 @@ class AutomergeTest(unittest.TestCase):
     def test_required_and_tier_checks_must_have_run(self):
         self.assertEqual(self.verdict(required=[("Java CI passed", None)]),
                          ("waiting", "Java CI passed not reported yet"))
-        self.assertEqual(self.verdict(runs=passed("risk-tier", app=rt.CLIPONAUT_APP_ID) + passed("build (25)")),
-                         ("waiting", "review-policy not reported yet"))
+        self.assertEqual(self.verdict(runs=passed("build (25)")), ("waiting", "review-policy not reported yet"))
 
 
 ORG_REPOSITORIES = [{"name": "micronaut-core"}, {"name": "micronaut-views"}, {"name": "micronaut-old", "archived": True}]
@@ -2617,7 +2660,13 @@ class RunEventAiTierTest(unittest.TestCase):
             for name in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT", "GITHUB_ACTIONS"):
                 os.environ.pop(name, None)
             try:
-                code = rt.main(["--rules", _GLOBAL, "event"])
+                try:
+                    code = rt.main(["--rules", _GLOBAL, "event"])
+                finally:
+                    path = os.path.join(state_dir, "classification.json")
+                    if os.path.exists(path):
+                        with open(path) as classification_file:
+                            self.classification = json.load(classification_file)
                 with open(os.path.join(state_dir, "state.json")) as state_file:
                     saved = json.load(state_file)
                 with open(result_path) as result_file:
@@ -2658,6 +2707,17 @@ class RunEventAiTierTest(unittest.TestCase):
         self.assertEqual(outcome["conclusion"], "success")
         self.assertEqual(outcome["title"], "Risk tier T1")
         self.assertIn("The review declaration says T0; the classified tier T1 applies.", outcome["summary"])
+        self.assertEqual(self.classification, {"head": "head", "summary": outcome["summary"]})
+
+    def test_a_failed_classification_is_recorded_for_review_policy(self):
+        github = FakeEventGitHub([])
+
+        def unavailable(number):
+            raise RuntimeError("GitHub did not answer")
+        github.changed_files = unavailable
+        with self.assertRaises(RuntimeError):
+            self.run_event(github, self.cached())
+        self.assertEqual(self.classification, {"head": "head", "error": "RuntimeError: GitHub did not answer"})
 
 if __name__ == "__main__":
     unittest.main()
