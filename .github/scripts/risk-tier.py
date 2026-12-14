@@ -1863,7 +1863,11 @@ def review_pull_request(github, rules, number, request):
                 required += policy["wait_for_checks"]
             ci, ci_reason = ci_verdict(github, head, required)
         if ci != "passed":
-            notes.append(f"People are asked to review once every check has passed: {ci_reason}.")
+            # Lead with the wait: it is what holds the review request back, not the approval that comes after it.
+            reasons.insert(0, f"waiting for CI before asking for a review: {ci_reason}")
+            notes.append("People are asked to review once every check on the latest commit has passed. "
+                         + ("Rerun the failed jobs if the failure is unrelated to this change, or push a fix."
+                            if ci == "failed" else "This check runs again when they finish."))
         elif users or team:
             asked = " and ".join(filter(None, [", ".join(users), team and f"the {team} team, whose auto-assignment picks "
                                                                            f"one member"]))
@@ -1880,7 +1884,8 @@ def review_pull_request(github, rules, number, request):
                          f"{codeowners_file}, such as `{unowned[0]}`. Add them to it, or narrow the T2 paths.")
 
     lines = [f"## Review policy: {'met' if passed else 'not met yet'}", "",
-             f"Risk tier: {tier or 'not labelled yet'}. " + "; ".join(reasons) + ".", ""]
+             f"Risk tier: {tier or 'not labelled yet'}. " + "; ".join(reasons)[:1].upper() + "; ".join(reasons)[1:]
+             + ".", ""]
     if not policy["enforce"]:
         lines += ["The policy is not enforced in this repository yet (`[review] enforce`), so this check passes "
                   "either way.", ""]
@@ -2023,6 +2028,25 @@ def ai_approval(reviews, ai_reviewers, head, same_changes=lambda commit: False):
     return False, "no AI reviewer has approved it"
 
 
+def name_list(names, limit=5):
+    """Check names for a message: all of them up to ``limit``, then how many more."""
+    names = list(names)
+    if len(names) <= limit:
+        return ", ".join(names)
+    return f"{', '.join(names[:limit])} and {len(names) - limit} more"
+
+
+def failure_reason(failed, cancelled):
+    """Why the checks of a commit did not pass, naming what failed apart from what was only cancelled, as when a matrix
+    stops its other jobs after one failure: a rerun of the failed jobs runs the cancelled ones again."""
+    if failed and cancelled:
+        plural = "s were" if len(cancelled) > 1 else " was"
+        return f"{name_list(failed)} failed, and {len(cancelled)} other check{plural} cancelled"
+    if failed:
+        return f"{name_list(failed)} failed"
+    return f"{name_list(cancelled)} {'were' if len(cancelled) > 1 else 'was'} cancelled"
+
+
 def checks_verdict(check_runs, statuses, required, must_succeed=()):
     """Whether every check on the head commit passed and every required one ran. Check runs count by app and name, the
     newest run of each, so that a rerun replaces a failed run but a run of another app never hides it; commit statuses
@@ -2034,18 +2058,20 @@ def checks_verdict(check_runs, statuses, required, must_succeed=()):
     for run in sorted(check_runs, key=lambda run: run.get("id", 0)):
         runs[((run.get("app") or {}).get("id"), run.get("name"))] = run
     results = [(name, "pending" if run.get("status") != "completed" else
-                "passed" if run.get("conclusion") in PASSING_CONCLUSIONS else "failed")
+                "passed" if run.get("conclusion") in PASSING_CONCLUSIONS else
+                "cancelled" if run.get("conclusion") == "cancelled" else "failed")
                for (_, name), run in runs.items()]
     for status in statuses:
         state = status.get("state")
         results.append((status.get("context"), "passed" if state == "success" else
                         "pending" if state == "pending" else "failed"))
     failed = sorted({name for name, result in results if result == "failed"})
-    if failed:
-        return "failed", f"{', '.join(failed)} failed"
+    cancelled = sorted({name for name, result in results if result == "cancelled"} - set(failed))
+    if failed or cancelled:
+        return "failed", failure_reason(failed, cancelled)
     pending = sorted({name for name, result in results if result == "pending"})
     if pending:
-        return "waiting", f"{', '.join(pending)} still running"
+        return "waiting", f"{name_list(pending)} still running"
     passed = {(name, app) for (app, name), run in runs.items()
               if run.get("status") == "completed" and run.get("conclusion") in PASSING_CONCLUSIONS}
     passed |= {(status.get("context"), None) for status in statuses if status.get("state") == "success"}
@@ -2053,11 +2079,11 @@ def checks_verdict(check_runs, statuses, required, must_succeed=()):
     missing = sorted({name for name, app in required
                       if ((name, app) not in passed if app is not None else name not in passed_names)})
     if missing:
-        return "waiting", f"{', '.join(missing)} not reported yet"
+        return "waiting", f"{name_list(missing)} not reported yet"
     unfinished = sorted({name for name, app in must_succeed
                          if (runs.get((app, name)) or {}).get("conclusion") != "success"})
     if unfinished:
-        return "failed", f"{', '.join(unfinished)} did not succeed"
+        return "failed", f"{name_list(unfinished)} did not succeed"
     return "passed", "every check passed"
 
 

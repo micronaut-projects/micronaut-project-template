@@ -1593,6 +1593,28 @@ class RunReviewTest(unittest.TestCase):
         self.assertEqual(github.deletes, [("pulls/7/requested_reviewers",
                                            {"reviewers": ["graemerocher"], "team_reviewers": []})])
 
+    def test_failed_ci_leads_the_title_and_tells_cancelled_from_failed(self):
+        import tempfile
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
+        runs = [{"id": 1, "name": "guide A", "app": {"id": 15368}, "status": "completed", "conclusion": "failure"}]
+        runs += [{"id": 2 + index, "name": f"guide {index}", "app": {"id": 15368}, "status": "completed",
+                  "conclusion": "cancelled"} for index in range(17)]
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "result.json")
+            os.environ["RISK_TIER_RESULT"] = path
+            try:
+                github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"], checks=runs)
+                self.assertEqual(self.run_review(github, enforce=True), 1)
+                with open(path) as result_file:
+                    result = json.load(result_file)
+            finally:
+                os.environ.pop("RISK_TIER_RESULT", None)
+        self.assertEqual(github.posts, [])
+        self.assertEqual(result["title"], "Review policy not met yet: waiting for CI before asking for a review: "
+                                          "guide A failed, and 17 other checks were cancelled")
+        self.assertIn("Risk tier: T1. Waiting for CI", result["summary"])
+        self.assertIn("Rerun the failed jobs", result["summary"])
+
     def test_keeps_requests_once_ready_or_while_waiting_or_already_reviewed(self):
         pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [{"login": "graemerocher"}],
                 "requested_teams": [{"slug": "reviewers"}], "head": {"sha": HEAD}}
@@ -2028,6 +2050,27 @@ class AiAuthoredTest(unittest.TestCase):
         state = rt.t0_merge_verdict(pull, ["docs/a.adoc"], [], GREEN + [ai_check()], [], [], EMPTY,
                                     lambda login: True, t0_labelled())
         self.assertEqual(state[0], "skip")
+
+
+class ChecksVerdictTest(unittest.TestCase):
+    @staticmethod
+    def run_of(run_id, name, conclusion, status="completed"):
+        return {"id": run_id, "name": name, "app": {"id": 1}, "status": status, "conclusion": conclusion}
+
+    def test_cancelled_checks_are_not_called_failed(self):
+        runs = [self.run_of(1, "a", "failure"), self.run_of(2, "b", "cancelled")]
+        self.assertEqual(rt.checks_verdict(runs, [], set()), ("failed", "a failed, and 1 other check was cancelled"))
+        runs = [self.run_of(1, "a", "cancelled"), self.run_of(2, "b", "cancelled")]
+        self.assertEqual(rt.checks_verdict(runs, [], set()), ("failed", "a, b were cancelled"))
+
+    def test_a_rerun_replaces_a_cancelled_run(self):
+        runs = [self.run_of(1, "a", "cancelled"), self.run_of(2, "a", "success")]
+        self.assertEqual(rt.checks_verdict(runs, [], set()), ("passed", "every check passed"))
+
+    def test_long_lists_are_shortened(self):
+        runs = [self.run_of(index, f"c{index}", None, status="in_progress") for index in range(8)]
+        self.assertEqual(rt.checks_verdict(runs, [], set()),
+                         ("waiting", "c0, c1, c2, c3, c4 and 3 more still running"))
 
 
 class AutomergeTest(unittest.TestCase):
