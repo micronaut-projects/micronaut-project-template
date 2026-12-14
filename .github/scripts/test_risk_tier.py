@@ -1616,6 +1616,44 @@ class RunReviewTest(unittest.TestCase):
         self.run_review(github, enforce=True)
         self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["reviewers"]})])
 
+    @staticmethod
+    def gave_up():
+        return {"user": {"login": "cliponaut[bot]", "type": "Bot"}, "state": "COMMENTED", "commit_id": HEAD,
+                "body": "AI review could not finish: this pull request had its 4 AI reviews, so a maintainer decides."}
+
+    def draft_pull(self, requested_teams=()):
+        # Drafts are not classified, so they carry no risk-tier label.
+        return {"user": {"login": "sdelamo"}, "draft": True, "requested_reviewers": [],
+                "requested_teams": [{"slug": slug} for slug in requested_teams], "head": {"sha": HEAD}, "labels": []}
+
+    def test_a_draft_the_ai_reviewer_gave_up_on_asks_people_at_once(self):
+        # micronaut-gradle-plugin#1422: four AI reviews, then a draft that nobody was asked to review.
+        result = {}
+        github = FakeReviewGitHub(self.draft_pull(), [ai_review(commit="older"), self.gave_up()], ["a/src/main/A.java"],
+                                  statuses=[{"context": "build", "state": "pending"}])
+        self.run_review(github, enforce=True, result=result)
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["reviewers"]})])
+        self.assertEqual(github.deletes, [])
+        self.assertIn("could not finish its review of this draft", result["summary"])
+
+    def test_an_unlabelled_given_up_draft_asks_the_owners_of_its_t2_files(self):
+        github = FakeReviewGitHub(self.draft_pull(), [self.gave_up()], [".github/workflows/ci.yml"])
+        self.run_review(github, enforce=True,
+                        extra_rules='[[review.owners]]\npaths = [".github/workflows/**"]\nowners = ["ci-owner"]\n')
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"reviewers": ["ci-owner"]})])
+
+    def test_a_draft_still_under_ai_review_asks_nobody_and_keeps_taking_requests_back(self):
+        github = FakeReviewGitHub(self.draft_pull(["reviewers"]), [ai_review(commit="older")], ["a/src/main/A.java"])
+        self.run_review(github, enforce=True)
+        self.assertEqual(github.posts, [])
+        self.assertEqual(github.deletes, [("pulls/7/requested_reviewers", {"reviewers": [], "team_reviewers": ["reviewers"]})])
+
+    def test_a_given_up_draft_keeps_its_request(self):
+        github = FakeReviewGitHub(self.draft_pull(["reviewers"]), [self.gave_up()], ["a/src/main/A.java"])
+        self.run_review(github, enforce=True)
+        self.assertEqual(github.posts, [])
+        self.assertEqual(github.deletes, [])
+
     def test_review_policy_waits_on_an_unreadable_classification(self):
         result = {}
         self.assertEqual(self.run_review(self.approved_pull(), enforce=True, extra_rules="require_ai_pass = false\n",

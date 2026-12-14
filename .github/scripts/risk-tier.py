@@ -1884,7 +1884,8 @@ def early_requests(github, pull_request, ai, requested, teams, reviewed, head):
     if not users and not team_slugs:
         return [], []
     if pull_request.get("draft"):
-        return users, team_slugs
+        # A draft the AI reviewer gave up on goes to people as it is, without CI (see review_pull_request).
+        return ([], []) if (ai or {}).get("unavailable") else (users, team_slugs)
     if ai is not None and (ai.get("blocking") or ai["state"] == "CHANGES_REQUESTED"
                            or (not ai["reviewed"] and ai["state"] is None)):
         return users, team_slugs
@@ -1984,6 +1985,26 @@ def review_pull_request(github, rules, number, request):
     # reviewer has had its say on it without asking for changes (or no AI review is required). T2 files with owners
     # ask those owners, anything else the team, whose auto-assignment picks one member, never the author.
     ai_done = ai is None or (ai["reviewed"] and ai["state"] != "CHANGES_REQUESTED" and not ai.get("blocking"))
+    # A draft the AI reviewer gave up on (its review budget used, or every run failed) would wait for nobody: drafts get
+    # no CI and are marked ready only on an approval. People are asked at once instead: the owners for T2 (by the label,
+    # or by the path rules on an unlabelled draft), otherwise the team, since the AI pass they stand in for is needed at
+    # every tier.
+    gave_up_draft = bool(pull_request.get("draft")) and bool((ai or {}).get("unavailable"))
+    if (policy["enforce"] and request and gave_up_draft and not skipped and not passed and not blockers):
+        # Drafts are not classified: without a label, the path rules alone say whether owners are needed.
+        path_t2 = any(file_tier(path, rules) == "T2" for path in paths)
+        users, team = review_requests(policy, "T2" if tier == "T2" or (tier is None and path_t2) else "T1", author,
+                                      paths, codeowners, approvers, asked, teams)
+        if users or team:
+            who = " and ".join(filter(None, [", ".join(users), team and f"the {team} team, whose auto-assignment "
+                                                                         f"picks one member"]))
+            try:
+                github.request("POST", f"pulls/{number}/requested_reviewers",
+                               {"reviewers": users} if users else {"team_reviewers": [team]})
+                notes.append(f"The AI reviewer could not finish its review of this draft, so a person is asked now: "
+                             f"requested a review from {who}. CI runs once the draft is marked ready.")
+            except urllib.error.URLError as error:
+                print(f"::warning::Could not request a review from {who}: {error}")
     # Nobody is asked on a tier that may be out of date: T2 owners could be missed for a stale T1.
     if (policy["enforce"] and request and tier in ("T1", "T2") and not skipped and not passed and classified
             and not pull_request.get("draft") and ai_done and not blockers):
@@ -2119,7 +2140,7 @@ def ai_review_state(reviews, ai_reviewers, head, same_changes=lambda commit: Fal
         return {"reviewed": False, "state": None, "reason": "waiting for the AI reviewer's pass"}
     commit = last.get("commit_id")
     covers_head = commit == head or bool(commit and same_changes(commit))
-    if not covers_head and unfinished is not None and unfinished.get("commit_id") == head:
+    if (last is not verdict or not covers_head) and unfinished is not None and unfinished.get("commit_id") == head:
         # The reviewer gave up on this head: a verdict on an earlier patch no longer applies, and a maintainer decides.
         return {"reviewed": True, "state": None, "unavailable": True,
                 "reason": "the AI reviewer could not finish its review of this commit, so a maintainer's approval "
