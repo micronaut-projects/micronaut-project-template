@@ -1443,7 +1443,7 @@ class FakeReviewGitHub:
 
 class RunReviewTest(unittest.TestCase):
     def run_review(self, github, enforce, request=True, tier="T1", extra_rules="", classification=None, result=None,
-                   rules_path=None):
+                   rules_path=None, repository_rules_text=None):
         import tempfile
         with tempfile.TemporaryDirectory() as directory:
             state_dir = os.path.join(directory, "state")
@@ -1459,7 +1459,8 @@ class RunReviewTest(unittest.TestCase):
                 json.dump({"pull_request": {"number": 7}}, event_file)
             repository_rules = os.path.join(directory, "risk-tiers.toml")
             with open(repository_rules, "w") as rules_file:
-                rules_file.write(f"[review]\nenforce = {'true' if enforce else 'false'}\n{extra_rules}")
+                rules_file.write(repository_rules_text if repository_rules_text is not None
+                                 else f"[review]\nenforce = {'true' if enforce else 'false'}\n{extra_rules}")
             github.pull_request.setdefault("labels", [{"name": f"risk-tier: {tier}"}])
             original, rt.GitHub = rt.GitHub, lambda *args: github
             environment = dict(os.environ)
@@ -1541,6 +1542,13 @@ class RunReviewTest(unittest.TestCase):
                                          result=result), 1)
         self.assertEqual(result["conclusion"], "pending")
         self.assertIn("the risk tier rules could not be read", result["title"])
+
+    def test_a_review_setting_that_is_not_a_table_leaves_review_policy_pending(self):
+        result = {}
+        self.assertEqual(self.run_review(self.approved_pull(), enforce=True, result=result,
+                                         repository_rules_text="review = false\n"), 1)
+        self.assertEqual(result["conclusion"], "pending")
+        self.assertIn("review must be a table", result["title"])
 
     def test_no_review_request_on_a_tier_that_may_be_out_of_date(self):
         pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}

@@ -1575,6 +1575,8 @@ def review_rules(rules):
     """The [review] table: the team asked to review, the AI reviewers whose pass every tier needs, and whether the
     review-policy check enforces the policy."""
     review = rules.get("review", {})
+    if not isinstance(review, dict):
+        raise ValueError("Invalid risk tier rules: review must be a table")
     if not isinstance(review.get("enforce", False), bool):
         raise ValueError("Invalid risk tier rules: [review] enforce must be true or false")
     ai_reviewers = review.get("ai_reviewers", [])
