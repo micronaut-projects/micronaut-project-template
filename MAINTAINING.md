@@ -131,9 +131,10 @@ A row that still lists several options, or is missing, counts as not declared.
   workflow takes the highest tier that reaches `round_up_at`, so an unsure answer rounds up. Jev also answers whether
   the diff changes public API, as the rules define it, and whether it breaks users. Either at `diff_t2_at` or more
   makes the pull request T2, and these answers never lower a tier. They are an early warning: the build's binary
-  compatibility check stays the definitive test for binary breaks. The `risk-tier` check fails when the declared tier
-  is lower than the classified one, and when Jev cannot be reached, the `TYPESAFE_API_KEY` organisation secret is
-  missing or the rules are invalid: it never guesses a tier. The check's summary names the model version and the rule
+  compatibility check stays the definitive test for binary breaks. A declared tier lower than the classified one is
+  only noted in the summary: the classified tier applies and the check passes. The `risk-tier` check fails when Jev
+  cannot be reached, the `TYPESAFE_API_KEY` organisation secret is missing or the rules are invalid: it never guesses
+  a tier. The check's summary names the model version and the rule
   files, and the tier that path rules alone give.
 
   Draft pull requests are not classified: the app skips them and runs when a pull request is marked ready for
