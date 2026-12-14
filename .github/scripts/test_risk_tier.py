@@ -289,28 +289,43 @@ class RulesTest(unittest.TestCase):
         return rt.classify({"user": {"login": "renovate[bot]", "type": "Bot"}, "body": body or self.GRADLE_PATCH},
                            set(), files, EMPTY)
 
+    def properties(self, patch):
+        return dict(self.WRAPPER_PROPERTIES, patch=patch)
+
     def test_renovate_gradle_wrapper_update_takes_its_update_type(self):
         # micronaut-aws#2642: Renovate's Gradle 9.9.3 -> 9.9.4 patch was T2 for the wrapper path alone.
         patch = self.renovate([self.WRAPPER_PROPERTIES])
         self.assertEqual(patch["tier"], "T0")
-        self.assertIn("Gradle wrapper update from services.gradle.org", patch["reasons"][-1])
-        checksum = dict(self.WRAPPER_PROPERTIES, patch=self.WRAPPER_PROPERTIES["patch"] + "\n+distributionSha256Sum=" + "a" * 64)
-        regenerated = [checksum, {"filename": "gradle/wrapper/gradle-wrapper.jar", "status": "modified"},
-                       {"filename": "gradlew", "status": "modified", "patch": "+# line"}]
-        self.assertEqual(self.renovate(regenerated)["tier"], "T0")
+        self.assertIn("Gradle wrapper patch update from services.gradle.org (9.9.3 to 9.9.4)", patch["reasons"][0])
+        old_sum, new_sum = "distributionSha256Sum=" + "a" * 64, "distributionSha256Sum=" + "b" * 64
+        checksum = self.properties(self.WRAPPER_PROPERTIES["patch"] + f"\n-{old_sum}\n+{new_sum}")
+        self.assertEqual(self.renovate([checksum])["tier"], "T0")
+        self.assertEqual(self.renovate([self.properties(self.WRAPPER_PROPERTIES["patch"] + f"\n+{new_sum}")])["tier"], "T0")
         minor = self.renovate([self.WRAPPER_PROPERTIES], self.GRADLE_PATCH.replace("patch", "minor"))
         self.assertEqual(minor["tier"], "T1")
 
+    def test_wrapper_versions_decide_over_the_description(self):
+        # The description names a patch, but the wrapper moves Gradle to the next major.
+        major = self.properties(self.WRAPPER_PROPERTIES["patch"].replace("gradle-9.9.4-bin", "gradle-10.0.0-bin"))
+        result = self.renovate([major])
+        self.assertEqual(result["tier"], "T2")
+        self.assertIn("major update", result["reasons"][0])
+
     def test_other_wrapper_changes_stay_t2(self):
-        elsewhere = dict(self.WRAPPER_PROPERTIES, patch=self.WRAPPER_PROPERTIES["patch"].replace(
-            "+distributionUrl=https\\://services.gradle.org", "+distributionUrl=https\\://example.com"))
-        self.assertEqual(self.renovate([elsewhere])["tier"], "T2")
-        extra = dict(self.WRAPPER_PROPERTIES, patch=self.WRAPPER_PROPERTIES["patch"] + "\n+distributionPath=/tmp")
-        self.assertEqual(self.renovate([extra])["tier"], "T2")
-        self.assertEqual(self.renovate([self.WRAPPER_PROPERTIES, {"filename": ".github/workflows/ci.yml"}])["tier"], "T2")
-        self.assertEqual(self.renovate([{"filename": "gradle/wrapper/gradle-wrapper.jar", "status": "modified"}])["tier"], "T2")
-        self.assertEqual(self.renovate([dict(self.WRAPPER_PROPERTIES, status="added")])["tier"], "T2")
-        self.assertEqual(self.renovate([dict(self.WRAPPER_PROPERTIES, patch=None)])["tier"], "T2")
+        patch = self.WRAPPER_PROPERTIES["patch"]
+        for changed in (patch.replace("+distributionUrl=https\\://services.gradle.org", "+distributionUrl=https\\://example.com"),
+                        patch + "\n+distributionPath=/tmp",
+                        patch + "\n-validateDistributionUrl=true",
+                        patch + "\n-distributionSha256Sum=" + "a" * 64,
+                        patch.replace("+distributionUrl", " distributionUrl")):
+            self.assertEqual(self.renovate([self.properties(changed)])["tier"], "T2", changed)
+        for files in ([self.WRAPPER_PROPERTIES, {"filename": ".github/workflows/ci.yml"}],
+                      [self.WRAPPER_PROPERTIES, {"filename": "gradle/wrapper/gradle-wrapper.jar", "status": "modified"}],
+                      [self.WRAPPER_PROPERTIES, {"filename": "gradlew", "status": "modified", "patch": "+# line"}],
+                      [{"filename": "gradle/wrapper/gradle-wrapper.jar", "status": "modified"}],
+                      [dict(self.WRAPPER_PROPERTIES, status="added")],
+                      [dict(self.WRAPPER_PROPERTIES, patch=None)]):
+            self.assertEqual(self.renovate(files)["tier"], "T2", files)
         self.assertEqual(self.renovate([self.WRAPPER_PROPERTIES], "no table")["tier"], "T2")
         person = rt.classify({"user": {"login": "someone"}, "body": self.GRADLE_PATCH}, set(), [self.WRAPPER_PROPERTIES],
                              EMPTY, use_jev=False)

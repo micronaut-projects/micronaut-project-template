@@ -221,8 +221,8 @@ REPOSITORY_RULES = ".github/risk-tiers.toml"
 # in every repository, and no rules file can remove them.
 CLASSIFIER_PATHS = [GLOBAL_RULES, REPOSITORY_RULES, ".github/scripts/risk-tier.py", ".github/workflows/risk-tier.yml"]
 # What CI, releases and the build run: a change here can reach secrets or published artifacts without touching main
-# sources. T2 in every repository too, including updates by bots, except a Renovate Gradle wrapper update from
-# services.gradle.org, which takes its update type (see renovate_wrapper_files).
+# sources. T2 in every repository too, including updates by bots, except a Renovate Gradle distribution update in
+# gradle-wrapper.properties, which takes its update type (see renovate_wrapper_update).
 SUPPLY_CHAIN_PATHS = [".github/workflows/**", ".github/actions/**", ".github/scripts/**", ".github/CODEOWNERS",
                       "/CODEOWNERS", "docs/CODEOWNERS", ".github/renovate-global.json",
                       "buildSrc/**", "gradle/wrapper/**", "gradlew", "gradlew.bat", "settings.gradle",
@@ -576,35 +576,43 @@ def renovate_tier(body, rules):
     return tier, f"Renovate {'update' if len(updates) == 1 else f'{len(updates)} updates'}: {', '.join(named)}"
 
 
-# The files a Gradle wrapper update changes. They are supply-chain paths, T2 for everyone else, but a Renovate update
-# of them takes the tier of its update type (see renovate_wrapper_files).
-GRADLE_WRAPPER_FILES = ("gradle/wrapper/gradle-wrapper.properties", "gradle/wrapper/gradle-wrapper.jar", "gradlew",
-                        "gradlew.bat")
-GRADLE_WRAPPER_PROPERTY_LINE = re.compile(
-    r"distributionUrl=https\\?://services\.gradle\.org/distributions/gradle-[0-9A-Za-z.+-]+-(?:bin|all)\.zip"
-    r"|distributionSha256Sum=[0-9a-f]{64}")
+# The Gradle wrapper file a Renovate update may change and still take the tier of its update type. It is a
+# supply-chain path, T2 for everyone else (see renovate_wrapper_update). The wrapper JAR and the gradlew scripts are not
+# exempt: their content cannot be checked line by line, so a pull request that changes them stays T2.
+GRADLE_WRAPPER_PROPERTIES = "gradle/wrapper/gradle-wrapper.properties"
+GRADLE_DISTRIBUTION_URL = re.compile(
+    r"distributionUrl=https\\?://services\.gradle\.org/distributions/gradle-([0-9][0-9A-Za-z.+-]*?)-(?:bin|all)\.zip")
+GRADLE_DISTRIBUTION_CHECKSUM = re.compile(r"distributionSha256Sum=[0-9a-f]{64}")
 
 
-def renovate_wrapper_files(files):
-    """The Gradle wrapper files of a Renovate pull request that take its update type instead of T2: all of them when
-    it changes no other supply-chain path, every wrapper file is changed in place, and the only lines it adds to
-    gradle-wrapper.properties point the distribution at services.gradle.org or set its checksum. Otherwise none, so a
-    push that points the build elsewhere keeps the wrapper T2."""
-    wrapper = [change for change in files if change["filename"] in GRADLE_WRAPPER_FILES]
-    if not wrapper or any(change.get("previous_filename") or change.get("status") not in ("modified", "changed")
-                          for change in wrapper):
-        return []
-    others = [change["filename"] for change in files if change["filename"] not in GRADLE_WRAPPER_FILES]
-    if any(matches_any(path, PROTECTED_PATHS) for path in others):
-        return []
-    properties = next((change for change in wrapper if change["filename"] == GRADLE_WRAPPER_FILES[0]), None)
-    if properties is None or properties.get("patch") is None:
-        return []
-    added = [line[1:].strip() for line in properties["patch"].splitlines()
-             if line.startswith("+") and not line.startswith("+++")]
-    if not added or not all(GRADLE_WRAPPER_PROPERTY_LINE.fullmatch(line) for line in added):
-        return []
-    return [change["filename"] for change in wrapper]
+def renovate_wrapper_update(files, rules):
+    """The tier and reason for a Renovate pull request whose only supply-chain change is a Gradle distribution update in
+    gradle-wrapper.properties, or None. It applies when the file is changed in place and its patch replaces exactly one
+    services.gradle.org ``distributionUrl`` with another, and at most the ``distributionSha256Sum`` with another
+    (never dropping it). The tier is that of the update type the two versions make ([bots.renovate] update_tiers), so a
+    description that names a smaller update than the wrapper makes cannot lower it."""
+    if any(change["filename"] != GRADLE_WRAPPER_PROPERTIES and matches_any(change["filename"], PROTECTED_PATHS)
+           for change in files):
+        return None
+    properties = next((change for change in files if change["filename"] == GRADLE_WRAPPER_PROPERTIES), None)
+    if (properties is None or properties.get("previous_filename") or properties.get("status") not in ("modified", "changed")
+            or properties.get("patch") is None):
+        return None
+    lines = properties["patch"].splitlines()
+    added = [line[1:].strip() for line in lines if line.startswith("+") and not line.startswith("+++")]
+    removed = [line[1:].strip() for line in lines if line.startswith("-") and not line.startswith("---")]
+    added_urls = [GRADLE_DISTRIBUTION_URL.fullmatch(line) for line in added if line.startswith("distributionUrl=")]
+    removed_urls = [GRADLE_DISTRIBUTION_URL.fullmatch(line) for line in removed if line.startswith("distributionUrl=")]
+    added_sums = [line for line in added if GRADLE_DISTRIBUTION_CHECKSUM.fullmatch(line)]
+    removed_sums = [line for line in removed if GRADLE_DISTRIBUTION_CHECKSUM.fullmatch(line)]
+    if (len(added_urls) != 1 or len(removed_urls) != 1 or not all(added_urls + removed_urls)
+            or len(added) != len(added_urls) + len(added_sums) or len(removed) != len(removed_urls) + len(removed_sums)
+            or len(added_sums) > 1 or len(removed_sums) > len(added_sums)):
+        return None
+    old, new = removed_urls[0].group(1), added_urls[0].group(1)
+    update = version_update(old, new)
+    tier = rules.get("bots", {}).get("renovate", {}).get("update_tiers", {}).get(update, "T2")
+    return tier, f"a Gradle wrapper {update or 'unreadable'} update from services.gradle.org ({old} to {new})"
 
 
 def fingerprint(pull_request, files, rules):
@@ -632,11 +640,13 @@ def classify(pull_request, labels, files, rules, use_jev=True, previous=None, ca
         renovate_bot = bot in rules.get("bots", {}).get("renovate", {}).get("logins", [])
         renovate = renovate_tier(body, rules) if renovate_bot else None
         paths = changed_paths(files)
-        wrapper = renovate_wrapper_files(files) if renovate else []
-        result = compute([path for path in paths if path not in wrapper], labels, body, rules, fixed=renovate)
+        wrapper = renovate_wrapper_update(files, rules) if renovate else None
         if wrapper:
-            result["reasons"].append("a Gradle wrapper update from services.gradle.org, so the wrapper files take "
-                                     "Renovate's update type")
+            # The higher of the two: the wrapper's own versions decide, whatever the description names.
+            tier = max(renovate[0], wrapper[0], key=TIERS.index)
+            renovate = (tier, f"{renovate[1]}; {wrapper[1]}")
+            paths = [path for path in paths if path != GRADLE_WRAPPER_PROPERTIES]
+        result = compute(paths, labels, body, rules, fixed=renovate)
         result["bot"] = bot
         renovate_type = rules.get("bots", {}).get("renovate", {}).get("type") if renovate_bot else None
         if ask_type and renovate_type and renovate_type not in UNSET_TYPES:
