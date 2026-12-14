@@ -1613,7 +1613,7 @@ class RunReviewTest(unittest.TestCase):
         self.assertEqual(result["title"], "Review policy not met yet: waiting for CI before asking for a review: "
                                           "guide A failed, and 17 other checks were cancelled")
         self.assertIn("Risk tier: T1. Waiting for CI", result["summary"])
-        self.assertIn("Rerun the failed jobs", result["summary"])
+        self.assertIn("Rerun the failed or cancelled jobs", result["summary"])
 
     def test_keeps_requests_once_ready_or_while_waiting_or_already_reviewed(self):
         pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [{"login": "graemerocher"}],
@@ -2062,6 +2062,11 @@ class ChecksVerdictTest(unittest.TestCase):
         self.assertEqual(rt.checks_verdict(runs, [], set()), ("failed", "a failed, and 1 other check was cancelled"))
         runs = [self.run_of(1, "a", "cancelled"), self.run_of(2, "b", "cancelled")]
         self.assertEqual(rt.checks_verdict(runs, [], set()), ("failed", "a, b were cancelled"))
+
+    def test_a_cancelled_run_is_counted_beside_a_failed_one_of_the_same_name(self):
+        runs = [self.run_of(1, "build", "failure"), dict(self.run_of(2, "build", "cancelled"), app={"id": 2})]
+        self.assertEqual(rt.checks_verdict(runs, [], set()),
+                         ("failed", "build failed, and 1 other check was cancelled"))
 
     def test_a_rerun_replaces_a_cancelled_run(self):
         runs = [self.run_of(1, "a", "cancelled"), self.run_of(2, "a", "success")]
