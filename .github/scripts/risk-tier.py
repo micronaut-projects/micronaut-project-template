@@ -581,14 +581,15 @@ def renovate_tier(body, rules):
 # exempt: their content cannot be checked line by line, so a pull request that changes them stays T2.
 GRADLE_WRAPPER_PROPERTIES = "gradle/wrapper/gradle-wrapper.properties"
 GRADLE_DISTRIBUTION_URL = re.compile(
-    r"distributionUrl=https\\?://services\.gradle\.org/distributions/gradle-([0-9][0-9A-Za-z.+-]*?)-(?:bin|all)\.zip")
+    r"distributionUrl=https\\?://services\.gradle\.org/distributions/gradle-([0-9]+(?:\.[0-9]+)*)-(?:bin|all)\.zip")
 GRADLE_DISTRIBUTION_CHECKSUM = re.compile(r"distributionSha256Sum=[0-9a-f]{64}")
 
 
 def renovate_wrapper_update(files, rules):
     """The tier and reason for a Renovate pull request whose only supply-chain change is a Gradle distribution update in
     gradle-wrapper.properties, or None. It applies when the file is changed in place and its patch replaces exactly one
-    services.gradle.org ``distributionUrl`` with one of a higher Gradle version, and at most the ``distributionSha256Sum`` with another
+    services.gradle.org ``distributionUrl`` of a stable release with one of a higher stable release (release candidates and
+    milestones stay T2), and at most the ``distributionSha256Sum`` with another
     (never dropping it). The tier is that of the update type the two versions make ([bots.renovate] update_tiers), so a
     description that names a smaller update than the wrapper makes cannot lower it."""
     if any(change["filename"] != GRADLE_WRAPPER_PROPERTIES and matches_any(change["filename"], PROTECTED_PATHS)
@@ -613,7 +614,7 @@ def renovate_wrapper_update(files, rules):
     old, new = removed_urls[0].group(1), added_urls[0].group(1)
     old_numbers, new_numbers = ([int(number) for number in re.findall(r"\d+", version)] for version in (old, new))
     if new_numbers <= old_numbers:
-        # A downgrade, or a move whose numbers do not go up (such as a release candidate of the same version).
+        # A downgrade, or a move to the same version.
         return None
     update = version_update(old, new)
     tier = rules.get("bots", {}).get("renovate", {}).get("update_tiers", {}).get(update, "T2")

@@ -321,6 +321,10 @@ class RulesTest(unittest.TestCase):
                         # A rollback that the description calls a patch.
                         patch.replace("9.9.3-bin", "9.9.X-bin").replace("9.9.4-bin", "9.9.3-bin").replace("9.9.X-bin", "9.9.4-bin"),
                         patch.replace("9.9.4-bin", "9.9.3-bin"),
+                        # Release candidates are not stable releases, in either direction.
+                        patch.replace("9.9.3-bin", "9.9.4-bin").replace("+distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.4-bin",
+                                                                       "+distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.4-rc-1-bin"),
+                        patch.replace("9.9.4-bin", "9.10.0-rc-1-bin"),
                         # Content lines that look like diff headers are still content.
                         patch + "\n+++evil=true",
                         patch + "\n---distributionBase=GRADLE_USER_HOME"):

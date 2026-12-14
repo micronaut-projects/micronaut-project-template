@@ -178,7 +178,7 @@ A row that still lists several options, or is missing, counts as not declared.
   it: the app runs the template's script, at a commit it pins, and the template's global rules. Renovate updates to GitHub Actions
   are therefore T2. The one exception is a Renovate update whose only change to these paths replaces the services.gradle.org
   `distributionUrl` in `gradle-wrapper.properties` (and at most its checksum): it takes the tier of the update the two
-  Gradle versions make (never a downgrade), so a patch release of Gradle is T0. A wrapper change by anyone else, any other line, or a change
+  Gradle versions make (stable releases only, never a downgrade), so a patch release of Gradle is T0. A wrapper change by anyone else, any other line, or a change
   to the wrapper JAR or `gradlew*` stays T2.
 
   Jev can raise the tier the path rules give, but not lower it: main sources stay at least T1 whatever it answers.
