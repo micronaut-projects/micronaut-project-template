@@ -2004,7 +2004,10 @@ def run_review(args):
     except (OSError, ValueError) as error:
         # Invalid rules decide nothing: the check waits, and says why, until they are fixed.
         reason = f"the risk tier rules could not be read: {error}"
-        report(f"## Review policy: not met yet\n\nThe {reason}.", "pending", f"Review policy not met yet: {reason}"[:200])
+        report(f"## Review policy: not met yet\n\nThe {reason}.", "pending", f"Review policy not met yet: {reason}"[:200],
+               description=status_description(False, reason),
+               comment=f"The review policy cannot run, because the {reason}. Fix the rules; this check runs again on "
+                       f"the next event of this pull request.")
         print(f"::error title=Review policy not met::{reason}")
         return 1
     passed, reasons, text, comment = review_pull_request(github, rules, event["pull_request"]["number"], args.request)
@@ -2268,14 +2271,20 @@ def t0_merge_verdict(pull_request, paths, reviews, check_runs, statuses, require
 
 
 def review_policy_state(check_runs, statuses):
-    """Whether the review policy is met on a commit, from the app's status, or from the check run that older versions
-    of the app posted (newest run of the Cliponaut app): (passed, waiting or failed, reason). Only success counts: a
-    skipped or neutral check run did no work."""
-    for status in statuses:
-        if status.get("context") == REVIEW_STATUS_CONTEXT and status.get("state") == "success":
-            creator = ((status.get("creator") or {}).get("login") or "").lower()
-            if creator == (os.environ.get("RISK_TIER_ACTOR") or "cliponaut[bot]").strip().lower():
-                return "passed", f"{REVIEW_STATUS_CONTEXT} met"
+    """Whether the review policy is met on a commit: (passed, waiting or failed, reason). The app's status decides
+    whenever it is there, whatever an older check run said; only a commit without it falls back to the check run that
+    older versions of the app posted (newest run of the Cliponaut app). Only success counts: a skipped or neutral check
+    run did no work, and a status counts only when the app set it."""
+    app = (os.environ.get("RISK_TIER_ACTOR") or "cliponaut[bot]").strip().lower()
+    own = [status for status in statuses if status.get("context") == REVIEW_STATUS_CONTEXT
+           and ((status.get("creator") or {}).get("login") or "").lower() == app]
+    if own:
+        state = own[0].get("state")
+        if state == "success":
+            return "passed", f"{REVIEW_STATUS_CONTEXT} met"
+        if state == "pending":
+            return "waiting", f"{REVIEW_STATUS_CONTEXT} not met yet"
+        return "failed", f"{REVIEW_STATUS_CONTEXT} did not succeed"
     runs = [run for run in check_runs if run.get("name") == REVIEW_CHECK_NAME
             and (run.get("app") or {}).get("id") == CLIPONAUT_APP_ID]
     run = max(runs, key=lambda run: run.get("id", 0)) if runs else None
@@ -2284,7 +2293,7 @@ def review_policy_state(check_runs, statuses):
             return "passed", f"{REVIEW_CHECK_NAME} met"
         return "failed", f"{REVIEW_CHECK_NAME} did not succeed"
     if any(status.get("context") == REVIEW_STATUS_CONTEXT for status in statuses):
-        return "waiting", f"{REVIEW_STATUS_CONTEXT} not met yet"
+        return "waiting", f"{REVIEW_STATUS_CONTEXT} not set by the app"
     return "waiting", (f"{REVIEW_CHECK_NAME} not met yet" if run else f"{REVIEW_CHECK_NAME} not reported yet")
 
 
@@ -2301,15 +2310,23 @@ def check_runs(github, sha):
 
 
 def commit_statuses(github, sha):
-    """Every commit status context of a commit, from the combined status, page by page."""
+    """Every commit status context of a commit, from the combined status, page by page. The combined status leaves out
+    who set each status, so the review policy's own status is read again from the list of statuses, newest first, which
+    names its creator (see review_policy_state)."""
     statuses, page = [], 1
     while True:
         answer, _ = github.request("GET", f"commits/{sha}/status?per_page=100&page={page}")
         batch = (answer or {}).get("statuses", [])
         statuses.extend(batch)
         if len(batch) < 100 or len(statuses) >= (answer or {}).get("total_count", 0):
-            return statuses
+            break
         page += 1
+    if any(status.get("context") == REVIEW_STATUS_CONTEXT for status in statuses):
+        listed, _ = github.request("GET", f"commits/{sha}/statuses?per_page=100")
+        newest = next((status for status in (listed or []) if status.get("context") == REVIEW_STATUS_CONTEXT), None)
+        statuses = [dict(status, creator=(newest or {}).get("creator")) if status.get("context") == REVIEW_STATUS_CONTEXT
+                    else status for status in statuses]
+    return statuses
 
 
 def strict_permission(github, login):

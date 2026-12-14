@@ -1566,6 +1566,8 @@ class RunReviewTest(unittest.TestCase):
                                          result=result), 1)
         self.assertEqual(result["conclusion"], "pending")
         self.assertIn("the risk tier rules could not be read", result["title"])
+        self.assertTrue(result["description"].startswith("The risk tier rules could not be read"))
+        self.assertIn("The review policy cannot run", result["comment"])
 
     def test_a_review_setting_that_is_not_a_table_leaves_review_policy_pending(self):
         result = {}
@@ -2243,6 +2245,10 @@ class AutomergeTest(unittest.TestCase):
         self.assertEqual(self.verdict(runs=runs, statuses=[forged])[0], "waiting")
         self.assertEqual(self.verdict(runs=runs, statuses=[dict(status, state="pending")])[0], "waiting")
 
+    def test_the_review_status_wins_over_an_older_check_run(self):
+        pending = {"context": rt.REVIEW_STATUS_CONTEXT, "state": "pending", "creator": {"login": "cliponaut[bot]"}}
+        self.assertEqual(self.verdict(statuses=[pending]), ("waiting", f"{rt.REVIEW_STATUS_CONTEXT} not met yet"))
+
     def test_policy_checks_must_succeed_not_skip(self):
         skipped = [dict(run, conclusion="skipped") if run["name"] == "review-policy" else run for run in GREEN]
         self.assertEqual(self.verdict(runs=skipped)[0], "skip")
@@ -2347,6 +2353,7 @@ class FakeAutomergeGitHub:
                  run_pages=1, statuses=(), permission_error=None, fresh=None):
         self.pulls, self.reviews, self.runs, self.files, self.merge_error = pulls, reviews, runs, files, merge_error
         self.classic, self.run_pages, self.statuses = classic, run_pages, list(statuses)
+        self.listed = []
         self.permission_error, self.fresh = permission_error, fresh
         self.merges = []
 
@@ -2387,7 +2394,11 @@ class FakeAutomergeGitHub:
             return {"role_name": "write" if "committer" in path else "read"}, ""
         if "/status?" in path:
             page = int(path.rsplit("page=", 1)[1])
-            return {"total_count": len(self.statuses), "statuses": self.statuses[(page - 1) * 100:page * 100]}, ""
+            # The combined status leaves out who set each status.
+            entries = [{key: value for key, value in status.items() if key != "creator"} for status in self.statuses]
+            return {"total_count": len(entries), "statuses": entries[(page - 1) * 100:page * 100]}, ""
+        if "/statuses?" in path:
+            return list(reversed(self.statuses)) + list(self.listed), ""
         if path.startswith("pulls/"):
             return (self.fresh or self.pulls[0]), ""
         raise AssertionError(path)
@@ -2438,6 +2449,16 @@ class RunAutomergeTest(unittest.TestCase):
         github = FakeAutomergeGitHub([dict(pull, state="closed")], [ai_review()], GREEN + passed("Java CI passed"))
         self.assertEqual(self.run_automerge(github, extra=["--repository", "micronaut-core", "--number", "7"]), 0)
         self.assertEqual(github.merges, [])
+
+    def test_reads_who_set_the_review_status(self):
+        status = {"context": rt.REVIEW_STATUS_CONTEXT, "state": "success", "creator": {"login": "cliponaut[bot]"}}
+        github = FakeAutomergeGitHub([t0_pull()], [ai_review()], passed("build (25)") + passed("Java CI passed"),
+                                     statuses=[status])
+        statuses = rt.commit_statuses(github, "head")
+        self.assertEqual(statuses[0]["creator"], {"login": "cliponaut[bot]"})
+        self.assertEqual(rt.review_policy_state([], statuses)[0], "passed")
+        github = FakeAutomergeGitHub([t0_pull()], [ai_review()], [], statuses=[dict(status, creator={"login": "x"})])
+        self.assertEqual(rt.review_policy_state([], rt.commit_statuses(github, "head"))[0], "waiting")
 
     def test_classic_required_check_must_run(self):
         github = FakeAutomergeGitHub([t0_pull()], [ai_review()], GREEN)

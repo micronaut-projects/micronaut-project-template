@@ -349,7 +349,8 @@ repo of the organisation. Only the template's list counts, so a repo cannot chan
 * the AI reviewer's last verdict, by one of `[review] ai_reviewers`, approves its head commit, or an earlier commit
   with exactly the same changes. A comment is not an approval, and a push after the approval waits for a new one. On
   the AI reviewer's own pull requests, its `[review] ai_checks` check run on the head commit succeeded instead;
-* `review-policy` from the Cliponaut app succeeded (skipped or neutral is not enough), the checks that the branch's rulesets or
+* the `required-reviews` status set by the Cliponaut app is success (on a commit without it, from before the app posted
+  it, the app's `review-policy` check run succeeded instead; skipped or neutral is not enough), the checks that the branch's rulesets or
   classic protection require passed, each from the app they name, and every other check and commit status on the head
   commit passed. The checks are read again just before merging.
 
