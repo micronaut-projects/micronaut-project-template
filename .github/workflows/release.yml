@@ -199,9 +199,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # The release's target branch, which post-release commits the next snapshot version to. The default, the tag
-          # at github.sha, fails since pre-release moved the tag.
-          ref: ${{ github.event.release.target_commitish }}
+          # The release commit, detached. The default, the tag at github.sha, fails since pre-release moved the tag.
+          # Not the target branch: post-release fetches and then checks it out, which creates the local branch from the
+          # tip it just fetched, so a commit landing on the branch meanwhile cannot make its snapshot push non-fast-forward.
+          ref: ${{ needs.release.outputs.commit || github.ref }}
           token: ${{ secrets.GH_TOKEN }}
       - name: Run post-release
         uses: micronaut-projects/github-actions/post-release@900cb794221efe2b99525efe0055bcac8dcc3d58 # master
