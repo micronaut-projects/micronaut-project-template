@@ -185,7 +185,9 @@ def remembered_classification():
             answer = json.load(classification_file)
     except (OSError, ValueError):
         return UNREADABLE_CLASSIFICATION
-    return answer if isinstance(answer, dict) and isinstance(answer.get("head"), str) else UNREADABLE_CLASSIFICATION
+    valid = (isinstance(answer, dict) and isinstance(answer.get("head"), str)
+             and any(isinstance(answer.get(key), str) and answer[key] for key in ("summary", "error")))
+    return answer if valid else UNREADABLE_CLASSIFICATION
 
 
 def report(text, conclusion="success", title=None):
@@ -1973,6 +1975,7 @@ def run_review(args):
                     os.environ.get("GITHUB_API_URL", "https://api.github.com"))
     try:
         rules = load_rules(args.rules, args.repository_rules)
+        review_rules(rules)
     except (OSError, ValueError) as error:
         # Invalid rules decide nothing: the check waits, and says why, until they are fixed.
         reason = f"the risk tier rules could not be read: {error}"

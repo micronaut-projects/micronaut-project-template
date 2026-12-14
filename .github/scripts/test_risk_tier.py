@@ -1529,6 +1529,19 @@ class RunReviewTest(unittest.TestCase):
         self.assertEqual(result["conclusion"], "pending")
         self.assertIn("could not be classified", result["title"])
 
+    def test_review_policy_waits_on_a_record_without_a_result(self):
+        result = {}
+        self.assertEqual(self.run_review(self.approved_pull(), enforce=True, extra_rules="require_ai_pass = false\n",
+                                         classification={"head": HEAD}, result=result), 1)
+        self.assertEqual(result["conclusion"], "pending")
+
+    def test_invalid_review_settings_leave_review_policy_pending(self):
+        result = {}
+        self.assertEqual(self.run_review(self.approved_pull(), enforce=True, extra_rules='team = ["a", "b"]\n',
+                                         result=result), 1)
+        self.assertEqual(result["conclusion"], "pending")
+        self.assertIn("the risk tier rules could not be read", result["title"])
+
     def test_no_review_request_on_a_tier_that_may_be_out_of_date(self):
         pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
         for classification in ({"head": "older", "summary": "## Risk tier: T1\n\nWhy: x."},
