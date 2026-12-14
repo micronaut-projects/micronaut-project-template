@@ -2461,9 +2461,9 @@ class RunAutomergeTest(unittest.TestCase):
         self.assertEqual(rt.review_policy_state([], statuses)[0], "passed")
         github = FakeAutomergeGitHub([t0_pull()], [ai_review()], [], statuses=[dict(status, creator={"login": "x"})])
         self.assertEqual(rt.review_policy_state([], rt.commit_statuses(github, "head"))[0], "waiting")
-        # The newest review status is on the second page of the list, behind 100 statuses of another context.
+        # The newest review status is on page 11 of the list, behind 1000 newer statuses of other contexts.
         github = FakeAutomergeGitHub([t0_pull()], [ai_review()], [], statuses=[status])
-        github.listed = [{"context": "license/cla", "state": "success"}] * 100
+        github.listed = [{"context": "license/cla", "state": "success"}] * 1000
         self.assertEqual(rt.review_policy_state([], rt.commit_statuses(github, "head"))[0], "passed")
 
     def test_a_review_status_set_by_someone_else_never_falls_back_to_the_old_check(self):

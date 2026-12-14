@@ -247,8 +247,6 @@ CLIPONAUT_APP_ID = 5956191
 # The commit status the Cliponaut app posts for the review policy, which the rulesets require from the app. A status
 # reads as a gate ("Waiting for 1 maintainer approval"), where an in-progress check run read as a job still running.
 REVIEW_STATUS_CONTEXT = "required-reviews"
-# Pages of the list of statuses read to find the newest review status: GitHub keeps at most 1000 per context.
-STATUS_LIST_PAGES = 10
 # Commit status descriptions are cut at 140 characters by GitHub.
 STATUS_DESCRIPTION_LIMIT = 140
 # The check run older versions of the app posted for the review policy instead. Either one met counts for T0
@@ -2326,7 +2324,7 @@ def commit_statuses(github, sha):
     if any(status.get("context") == REVIEW_STATUS_CONTEXT for status in statuses):
         # The newest entry of the list replaces the combined one whole, so its state and creator come from one record.
         newest, page = None, 1
-        while newest is None and page <= STATUS_LIST_PAGES:
+        while newest is None:
             listed, _ = github.request("GET", f"commits/{sha}/statuses?per_page=100&page={page}")
             listed = listed or []
             newest = next((status for status in listed if status.get("context") == REVIEW_STATUS_CONTEXT), None)
