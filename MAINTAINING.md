@@ -304,8 +304,8 @@ requests no one.
 
 Where the policy is enforced, the check also takes back review requests that came too early: from people who have not
 reviewed the pull request yet (and team requests while nobody has), as long as the AI reviewer has given no verdict yet
-or asked for changes, a check on the head commit failed, or the pull request is a draft. It asks again once the pull
-request is ready for people. Checks still running, or an AI pass still to come on a newer push, take nothing back.
+or asked for changes, a check on the head commit failed, or the pull request is a draft, unless the AI reviewer could not finish its review of that draft, which keeps its
+request (see below). It asks again once the pull request is ready for people. Checks still running, or an AI pass still to come on a newer push, take nothing back.
 
 An approval stays valid after later pushes, as with GitHub's own review rules. The rulesets require the check from the
 Cliponaut app, so a workflow job of the same name in a pull request does not count. Pull requests opened before the
