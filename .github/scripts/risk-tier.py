@@ -156,7 +156,7 @@ def classification_path():
     return os.path.join(state_dir, "classification.json") if state_dir else None
 
 
-def remember_classification(head, summary_text=None, error=None):
+def remember_classification(head, summary_text=None, error=None, note=None):
     """Records the last classification of the pull request, for the review-policy check to show: the head commit it
     classified, and its summary or why it could not classify. There is no separate risk-tier check."""
     path = classification_path()
@@ -166,7 +166,8 @@ def remember_classification(head, summary_text=None, error=None):
         partial = path + ".partial"
         with open(partial, "w", encoding="utf-8") as classification_file:
             json.dump({"head": head, **({"summary": summary_text} if summary_text is not None else {}),
-                       **({"error": error} if error else {})}, classification_file)
+                       **({"error": error} if error else {}), **({"note": note} if note else {})},
+                      classification_file)
         os.replace(partial, path)
 
 
@@ -190,10 +191,12 @@ def remembered_classification():
     return answer if valid else UNREADABLE_CLASSIFICATION
 
 
-def report(text, conclusion="success", title=None):
+def report(text, conclusion="success", title=None, **extra):
     """Prints a subcommand's summary, adds it to the Actions step summary, and, when RISK_TIER_RESULT names a file,
-    writes it there as JSON with its check run conclusion (success, failure, neutral, or pending for a check left in
-    progress) and title, for a caller that reports the result as a check run itself, such as the Cliponaut app."""
+    writes it there as JSON with its conclusion (success, failure, neutral, or pending for a wait) and title, for a
+    caller that reports the result itself, such as the Cliponaut app. ``extra`` adds fields, such as the review
+    command's one-line ``description`` for a commit status and the ``comment`` it wants on the pull request (None to
+    remove an earlier one)."""
     print(text)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
@@ -201,7 +204,7 @@ def report(text, conclusion="success", title=None):
     if os.environ.get("RISK_TIER_RESULT"):
         with open(os.environ["RISK_TIER_RESULT"], "w", encoding="utf-8") as result_file:
             json.dump({"conclusion": conclusion, "title": title or text.splitlines()[0].lstrip("# "),
-                       "summary": text}, result_file)
+                       "summary": text, **extra}, result_file)
 
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
 JEV_MAX_BODY = 6000
@@ -241,7 +244,14 @@ GITHUB_ACTIONS_APP_ID = 15368
 CLIPONAUT_APP_ID = 5956191
 # The checks a T0 pull request must have passed on its head commit, whatever the branch rules require, with the app
 # that must report them.
-AUTOMERGE_CHECKS = (("review-policy", CLIPONAUT_APP_ID),)
+# The commit status the Cliponaut app posts for the review policy, which the rulesets require from the app. A status
+# reads as a gate ("Waiting for 1 maintainer approval"), where an in-progress check run read as a job still running.
+REVIEW_STATUS_CONTEXT = "required-reviews"
+# Commit status descriptions are cut at 140 characters by GitHub.
+STATUS_DESCRIPTION_LIMIT = 140
+# The check run older versions of the app posted for the review policy instead. Either one met counts for T0
+# auto-merge, so that pull requests keep merging while the app moves from the check run to the status.
+REVIEW_CHECK_NAME = "review-policy"
 # Repository permissions that may relabel a pull request to a lower tier. Anyone who can label may raise it.
 LOWERING_PERMISSIONS = {"admin", "maintain", "write"}
 
@@ -1373,7 +1383,12 @@ def classify_event(args, event):
 
     text = summary(result, warnings)
     if not args.dry_run:
-        remember_classification((pull_request.get("head") or {}).get("sha"), text)
+        note = None
+        if result["declared_too_low"]:
+            note = (f"The review declaration says {result['declaration']['risk_tier']}, but this pull request is "
+                    f"{result['tier']}: " + "; ".join(result["reasons"]) + ". The `risk-tier:` label is what counts, "
+                    f"so nothing needs to change.")
+        remember_classification((pull_request.get("head") or {}).get("sha"), text, note=note)
     # The declaration is the author's estimate, never a reason to fail: the classified tier applies.
     report(text, "success", f"Risk tier {result['tier']}")
     return 0
@@ -1765,8 +1780,9 @@ def read_codeowners(root="."):
     return None, []
 
 
-# Checks that never gate the review request: the review-policy check waits for the reviews themselves.
-REVIEW_GATE_IGNORED = {"review-policy"}
+# Checks that never gate the review request: the review policy waits for the reviews themselves (its status, and the
+# check run older versions of the app posted).
+REVIEW_GATE_IGNORED = {"review-policy", REVIEW_STATUS_CONTEXT}
 
 
 def ci_verdict(github, sha, required):
@@ -1776,8 +1792,8 @@ def ci_verdict(github, sha, required):
     CLA included."""
     runs = [run for run in check_runs(github, sha) if run.get("name") not in REVIEW_GATE_IGNORED]
     required = {check if isinstance(check, tuple) else (check, None) for check in required}
-    return checks_verdict(runs, commit_statuses(github, sha),
-                          {check for check in required if check[0] not in REVIEW_GATE_IGNORED})
+    statuses = [status for status in commit_statuses(github, sha) if status.get("context") not in REVIEW_GATE_IGNORED]
+    return checks_verdict(runs, statuses, {check for check in required if check[0] not in REVIEW_GATE_IGNORED})
 
 
 def review_requests(policy, tier, author, paths, codeowners, approvers, asked, teams):
@@ -1965,7 +1981,14 @@ def review_pull_request(github, rules, number, request):
         why = classification["summary"].split("\n", 1)[1].strip() if classification["summary"].startswith("## ") \
             else classification["summary"]
         lines += [f"<details><summary>Why {tier or 'this'} risk tier</summary>\n", why, "\n</details>\n"]
-    return passed, reasons, "\n".join(lines)
+    comment = None
+    if classification and classification.get("error") and classification["head"] in (head, None):
+        comment = ("The risk tier of the latest commit could not be classified, so its `risk-tier:` label may be out "
+                   "of date and nobody is asked to review yet. This runs again on the next push or label change; "
+                   "a maintainer can also set the label by hand.\n\n```\n" + classification["error"] + "\n```")
+    elif classification and classification["head"] == head and classification.get("note"):
+        comment = classification["note"]
+    return passed, reasons, "\n".join(lines), comment
 
 
 def run_review(args):
@@ -1984,16 +2007,26 @@ def run_review(args):
         report(f"## Review policy: not met yet\n\nThe {reason}.", "pending", f"Review policy not met yet: {reason}"[:200])
         print(f"::error title=Review policy not met::{reason}")
         return 1
-    passed, reasons, text = review_pull_request(github, rules, event["pull_request"]["number"], args.request)
+    passed, reasons, text, comment = review_pull_request(github, rules, event["pull_request"]["number"], args.request)
     enforced = review_rules(rules)["enforce"]
-    # An unmet policy is a wait, not a failure: the app leaves the check in progress, which blocks the merge as a
-    # required check without reading as broken CI. The exit code still fails, for callers that only read it.
+    # An unmet policy is a wait, not a failure: the app posts a pending status, which blocks the merge as a required
+    # check without reading as broken CI. The exit code still fails, for callers that only read it.
+    reason = reasons[0] if reasons and not passed else ""
     report(text, "pending" if not passed and enforced else "success",
-           "Review policy " + ("met" if passed else "not met yet") + (f": {reasons[0]}" if reasons and not passed else ""))
+           "Review policy " + ("met" if passed else "not met yet") + (f": {reason}" if reason else ""),
+           description=status_description(passed, reason), comment=comment)
     if not passed and enforced:
         print(f"::error title=Review policy not met::{'; '.join(reasons)}")
         return 1
     return 0
+
+
+def status_description(passed, reason):
+    """The one line of the review policy's commit status: what it waits for, as GitHub shows it beside the context."""
+    if passed:
+        return "Reviews done"
+    text = reason[:1].upper() + reason[1:]
+    return text if len(text) <= STATUS_DESCRIPTION_LIMIT else text[:STATUS_DESCRIPTION_LIMIT - 1].rstrip() + "…"
 
 
 AI_REVIEW_STATES = ("APPROVED", "CHANGES_REQUESTED", "COMMENTED")
@@ -2165,8 +2198,10 @@ def checks_verdict(check_runs, statuses, required, must_succeed=()):
                       if ((name, app) not in passed if app is not None else name not in passed_names)})
     if missing:
         return "waiting", f"{name_list(missing)} not reported yet"
+    succeeded = {status.get("context") for status in statuses if status.get("state") == "success"}
     unfinished = sorted({name for name, app in must_succeed
-                         if (runs.get((app, name)) or {}).get("conclusion") != "success"})
+                         if ((runs.get((app, name)) or {}).get("conclusion") != "success" if app is not None
+                             else name not in succeeded)})
     if unfinished:
         return "failed", f"{name_list(unfinished)} did not succeed"
     return "passed", "every check passed"
@@ -2219,10 +2254,38 @@ def t0_merge_verdict(pull_request, paths, reviews, check_runs, statuses, require
         approved, reason = ai_approval(reviews, ai_reviewers, pull_request["head"]["sha"], same_changes)
     if not approved:
         return "waiting", reason
-    state, checks = checks_verdict(check_runs, statuses, set(required) | set(AUTOMERGE_CHECKS), AUTOMERGE_CHECKS)
+    # The review policy is checked on its own below: its status is the app's, which the rulesets bind to the app.
+    gates = REVIEW_GATE_IGNORED
+    state, checks = checks_verdict([run for run in check_runs if run.get("name") not in gates],
+                                   [status for status in statuses if status.get("context") not in gates],
+                                   {check for check in required if check[0] not in gates})
     if state != "passed":
         return ("waiting" if state == "waiting" else "skip"), checks
+    policy, policy_reason = review_policy_state(check_runs, statuses)
+    if policy != "passed":
+        return ("waiting" if policy == "waiting" else "skip"), policy_reason
     return "merge", f"T0, {reason}, {checks}"
+
+
+def review_policy_state(check_runs, statuses):
+    """Whether the review policy is met on a commit, from the app's status, or from the check run that older versions
+    of the app posted (newest run of the Cliponaut app): (passed, waiting or failed, reason). Only success counts: a
+    skipped or neutral check run did no work."""
+    for status in statuses:
+        if status.get("context") == REVIEW_STATUS_CONTEXT and status.get("state") == "success":
+            creator = ((status.get("creator") or {}).get("login") or "").lower()
+            if creator == (os.environ.get("RISK_TIER_ACTOR") or "cliponaut[bot]").strip().lower():
+                return "passed", f"{REVIEW_STATUS_CONTEXT} met"
+    runs = [run for run in check_runs if run.get("name") == REVIEW_CHECK_NAME
+            and (run.get("app") or {}).get("id") == CLIPONAUT_APP_ID]
+    run = max(runs, key=lambda run: run.get("id", 0)) if runs else None
+    if run and run.get("status") == "completed":
+        if run.get("conclusion") == "success":
+            return "passed", f"{REVIEW_CHECK_NAME} met"
+        return "failed", f"{REVIEW_CHECK_NAME} did not succeed"
+    if any(status.get("context") == REVIEW_STATUS_CONTEXT for status in statuses):
+        return "waiting", f"{REVIEW_STATUS_CONTEXT} not met yet"
+    return "waiting", (f"{REVIEW_CHECK_NAME} not met yet" if run else f"{REVIEW_CHECK_NAME} not reported yet")
 
 
 def check_runs(github, sha):

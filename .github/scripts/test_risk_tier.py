@@ -1523,6 +1523,30 @@ class RunReviewTest(unittest.TestCase):
                                          result=result), 1)
         self.assertIn("waiting for the risk tier of the latest commit", result["title"])
 
+    def test_review_result_carries_a_status_line_and_a_comment(self):
+        result = {}
+        note = "The review declaration says T0, but this pull request is T1: path rules."
+        self.run_review(self.approved_pull(), enforce=True, extra_rules="require_ai_pass = false\n", result=result,
+                        classification={"head": HEAD, "summary": "## Risk tier: T1\n\nWhy: x.", "note": note})
+        self.assertEqual(result["description"], "Reviews done")
+        self.assertEqual(result["comment"], note)
+        result = {}
+        self.run_review(self.approved_pull(), enforce=True, extra_rules="require_ai_pass = false\n", result=result,
+                        classification={"head": HEAD, "error": "RuntimeError: Jev did not answer"})
+        self.assertTrue(result["description"].startswith("The risk tier of the latest commit could not be classified"))
+        self.assertLessEqual(len(result["description"]), rt.STATUS_DESCRIPTION_LIMIT)
+        self.assertIn("RuntimeError: Jev did not answer", result["comment"])
+        result = {}
+        self.run_review(self.approved_pull(), enforce=True, extra_rules="require_ai_pass = false\n", result=result)
+        self.assertIsNone(result["comment"])
+
+    def test_the_review_status_does_not_hold_back_its_own_review_request(self):
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
+        github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"],
+                                  statuses=[{"context": rt.REVIEW_STATUS_CONTEXT, "state": "pending"}])
+        self.run_review(github, enforce=True)
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["reviewers"]})])
+
     def test_review_policy_waits_on_an_unreadable_classification(self):
         result = {}
         self.assertEqual(self.run_review(self.approved_pull(), enforce=True, extra_rules="require_ai_pass = false\n",
@@ -2210,6 +2234,15 @@ class AutomergeTest(unittest.TestCase):
         self.assertEqual(self.verdict(statuses=[{"context": "license/cla", "state": "success"}],
                                       required=[("license/cla", None)])[0], "merge")
 
+    def test_the_review_status_of_the_app_counts(self):
+        runs = passed("build (25)")
+        status = {"context": rt.REVIEW_STATUS_CONTEXT, "state": "success", "creator": {"login": "cliponaut[bot]"}}
+        self.assertEqual(self.verdict(runs=runs, statuses=[status],
+                                      required=[(rt.REVIEW_STATUS_CONTEXT, rt.CLIPONAUT_APP_ID)])[0], "merge")
+        forged = dict(status, creator={"login": "someone"})
+        self.assertEqual(self.verdict(runs=runs, statuses=[forged])[0], "waiting")
+        self.assertEqual(self.verdict(runs=runs, statuses=[dict(status, state="pending")])[0], "waiting")
+
     def test_policy_checks_must_succeed_not_skip(self):
         skipped = [dict(run, conclusion="skipped") if run["name"] == "review-policy" else run for run in GREEN]
         self.assertEqual(self.verdict(runs=skipped)[0], "skip")
@@ -2767,7 +2800,10 @@ class RunEventAiTierTest(unittest.TestCase):
         self.assertEqual(outcome["conclusion"], "success")
         self.assertEqual(outcome["title"], "Risk tier T1")
         self.assertIn("The review declaration says T0; the classified tier T1 applies.", outcome["summary"])
-        self.assertEqual(self.classification, {"head": "head", "summary": outcome["summary"]})
+        self.assertEqual(self.classification["head"], "head")
+        self.assertEqual(self.classification["summary"], outcome["summary"])
+        self.assertTrue(self.classification["note"].startswith("The review declaration says T0, but this pull request "
+                                                              "is T1: "), self.classification["note"])
 
     def test_a_failed_classification_is_recorded_for_review_policy(self):
         github = FakeEventGitHub([])

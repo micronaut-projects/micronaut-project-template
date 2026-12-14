@@ -221,9 +221,13 @@ T0 (see below); T1 and T2 still need a maintainer.
 
 ### Review policy
 
-The `review-policy` check says whether a pull request has the reviews its tier needs. The Cliponaut app reports it after
-the labels are set, and again on every review, push and finished check. While the policy is not met the check stays in
-progress, with what it is waiting for as its title, so it blocks the merge without showing as failed CI:
+The review policy says whether a pull request has the reviews its tier needs. The Cliponaut app reports it after the
+labels are set, and again on every review, push and finished check, as the `required-reviews` commit status (older
+versions of the app posted it as the `review-policy` check run). While the policy is not met the status is pending,
+with what it waits for as its one line, such as "T1 needs one approval from a maintainer", so it blocks the merge
+without reading as failed or running CI. The full explanation, including why the pull request got its tier, is in the
+script's summary; where a person should read something, such as a declared tier below the classified one or a
+classification that failed, the app keeps one comment on the pull request and links the status to it:
 
 * T0: no person's review. The AI reviewer's approval is enough, and in the repos of the T0 auto-merge pilot the pull
   request merges itself (see below). When the AI reviewer only comments or asks for changes, a maintainer's approval
