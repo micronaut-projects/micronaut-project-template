@@ -335,7 +335,9 @@ stacked draft ready only once it targets a release branch: when the one below me
 marks it ready if its review approved the head, and CI runs. Merge a stack one pull request at a time from the bottom,
 waiting after each merge for the next one's build. Merge several at once only up to the top of the stack, once its build
 passed: a pull request in the middle never builds, even when marked ready. Mark a pull request ready yourself to build it earlier, and whenever the app does not review it, such
-as a merge-up pull request, or its review could not finish.
+as a merge-up pull request. When the app's review of a draft could not finish (its review budget was used, or every
+run failed), the review policy asks the reviewers team, or the T2 owners, at once, without waiting for CI. The draft
+stays a draft until its author or a reviewer marks it ready.
 
 #### T0 auto-merge
 
