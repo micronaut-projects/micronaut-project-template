@@ -132,12 +132,12 @@ A row that still lists several options, or is missing, counts as not declared.
   the diff changes public API, as the rules define it, and whether it breaks users. Either at `diff_t2_at` or more
   makes the pull request T2, and these answers never lower a tier. They are an early warning: the build's binary
   compatibility check stays the definitive test for binary breaks. There is no separate risk-tier check: the
-  label is the classification of record, and the `review-policy` check shows why the pull request got its tier (the
-  model version, the rule files and the tier that path rules alone give) in a collapsed section. A declared tier lower
-  than the classified one is only noted there: the classified tier applies. When the latest commit cannot be classified,
-  because Jev cannot be reached, the `TYPESAFE_API_KEY` organisation secret is missing or the rules are invalid,
-  `review-policy` stays pending and says why: it never guesses a tier. It also waits until the latest commit has been
-  classified.
+  label is the classification of record. The review policy's summary says why the pull request got its tier (the
+  model version, the rule files and the tier that path rules alone give). A declared tier lower than the classified one
+  never fails anything: the classified tier applies, and the app says so in a comment on the pull request. When the
+  latest commit cannot be classified, because Jev cannot be reached, the `TYPESAFE_API_KEY` organisation secret is
+  missing or the rules are invalid, the `required-reviews` status stays pending and says why, with the details in a
+  comment: it never guesses a tier. It also waits until the latest commit has been classified.
 
   Draft pull requests are not classified: the app skips them and runs when a pull request is marked ready for
   review. Bots are never sent to Jev. A Renovate pull request gets the tier of the update it makes, read from the update
