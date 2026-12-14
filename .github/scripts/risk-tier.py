@@ -1866,7 +1866,7 @@ def review_pull_request(github, rules, number, request):
             # Lead with the wait: it is what holds the review request back, not the approval that comes after it.
             reasons.insert(0, f"waiting for CI before asking for a review: {ci_reason}")
             notes.append("People are asked to review once every check on the latest commit has passed. "
-                         + ("Rerun the failed jobs if the failure is unrelated to this change, or push a fix."
+                         + ("Rerun the failed or cancelled jobs if the failure is unrelated to this change, or push a fix."
                             if ci == "failed" else "This check runs again when they finish."))
         elif users or team:
             asked = " and ".join(filter(None, [", ".join(users), team and f"the {team} team, whose auto-assignment picks "
@@ -2044,7 +2044,8 @@ def failure_reason(failed, cancelled):
         return f"{name_list(failed)} failed, and {len(cancelled)} other check{plural} cancelled"
     if failed:
         return f"{name_list(failed)} failed"
-    return f"{name_list(cancelled)} {'were' if len(cancelled) > 1 else 'was'} cancelled"
+    names = sorted(set(cancelled))
+    return f"{name_list(names)} {'were' if len(cancelled) > 1 else 'was'} cancelled"
 
 
 def checks_verdict(check_runs, statuses, required, must_succeed=()):
@@ -2066,7 +2067,8 @@ def checks_verdict(check_runs, statuses, required, must_succeed=()):
         results.append((status.get("context"), "passed" if state == "success" else
                         "pending" if state == "pending" else "failed"))
     failed = sorted({name for name, result in results if result == "failed"})
-    cancelled = sorted({name for name, result in results if result == "cancelled"} - set(failed))
+    # Cancelled runs count per app and name, so that a cancelled run is told apart from a failed one of the same name.
+    cancelled = sorted(name for name, result in results if result == "cancelled")
     if failed or cancelled:
         return "failed", failure_reason(failed, cancelled)
     pending = sorted({name for name, result in results if result == "pending"})
