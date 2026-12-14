@@ -162,20 +162,30 @@ def remember_classification(head, summary_text=None, error=None):
     path = classification_path()
     if path and head:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as classification_file:
+        # Written whole, then moved into place, so that an interrupted run never leaves half a record.
+        partial = path + ".partial"
+        with open(partial, "w", encoding="utf-8") as classification_file:
             json.dump({"head": head, **({"summary": summary_text} if summary_text is not None else {}),
                        **({"error": error} if error else {})}, classification_file)
+        os.replace(partial, path)
+
+
+UNREADABLE_CLASSIFICATION = {"head": None, "error": "the recorded classification could not be read"}
 
 
 def remembered_classification():
-    """The last classification that remember_classification recorded, or None."""
+    """The last classification that remember_classification recorded; None when there is none, as for a pull request
+    classified before records were kept; UNREADABLE_CLASSIFICATION when the record is there but cannot be read, which
+    counts as not classified."""
     path = classification_path()
+    if not path or not os.path.isfile(path):
+        return None
     try:
         with open(path, encoding="utf-8") as classification_file:
             answer = json.load(classification_file)
-        return answer if isinstance(answer, dict) and answer.get("head") else None
-    except (TypeError, OSError, ValueError):
-        return None
+    except (OSError, ValueError):
+        return UNREADABLE_CLASSIFICATION
+    return answer if isinstance(answer, dict) and isinstance(answer.get("head"), str) else UNREADABLE_CLASSIFICATION
 
 
 def report(text, conclusion="success", title=None):
@@ -1862,13 +1872,13 @@ def review_pull_request(github, rules, number, request):
     # The classification of the latest commit sets the tier this check applies. A pull request classified before it
     # was recorded has none: its label stands.
     classification = remembered_classification()
-    if classification and head and not skipped and not pull_request.get("draft"):
-        if classification["head"] == head and classification.get("error"):
-            passed = False
+    classified = classification is None or (classification["head"] == head and not classification.get("error"))
+    if not classified and head and not skipped and not pull_request.get("draft"):
+        passed = False
+        if classification["head"] in (head, None):
             reasons.insert(0, "the risk tier of the latest commit could not be classified, so the tier label may be "
                               "out of date; this check runs again on the next push or label change")
-        elif classification["head"] != head:
-            passed = False
+        else:
             reasons.insert(0, "waiting for the risk tier of the latest commit")
 
     notes = []
@@ -1899,7 +1909,8 @@ def review_pull_request(github, rules, number, request):
     # reviewer has had its say on it without asking for changes (or no AI review is required). T2 files with owners
     # ask those owners, anything else the team, whose auto-assignment picks one member, never the author.
     ai_done = ai is None or (ai["reviewed"] and ai["state"] != "CHANGES_REQUESTED" and not ai.get("blocking"))
-    if (policy["enforce"] and request and tier in ("T1", "T2") and not skipped and not passed
+    # Nobody is asked on a tier that may be out of date: T2 owners could be missed for a stale T1.
+    if (policy["enforce"] and request and tier in ("T1", "T2") and not skipped and not passed and classified
             and not pull_request.get("draft") and ai_done and not blockers):
         users, team = review_requests(policy, tier, author, paths, codeowners, approvers, asked, teams)
         ci, ci_reason = "passed", ""
@@ -1943,10 +1954,10 @@ def review_pull_request(github, rules, number, request):
         lines += ["The policy is not enforced in this repository yet (`[review] enforce`), so this check passes "
                   "either way.", ""]
     lines += [f"> [!NOTE]\n> {note}\n" for note in notes]
-    if classification and classification.get("error") and classification["head"] == head:
+    if classification and classification.get("error") and classification["head"] in (head, None):
         lines += ["<details><summary>Why the risk tier could not be classified</summary>\n", "```",
                   classification["error"], "```", "\n</details>\n"]
-    elif classification and classification.get("summary"):
+    elif classification and classification["head"] == head and classification.get("summary"):
         why = classification["summary"].split("\n", 1)[1].strip() if classification["summary"].startswith("## ") \
             else classification["summary"]
         lines += [f"<details><summary>Why {tier or 'this'} risk tier</summary>\n", why, "\n</details>\n"]
@@ -1960,7 +1971,14 @@ def run_review(args):
         event = json.load(event_file)
     github = GitHub(os.environ.get("GITHUB_TOKEN"), os.environ["GITHUB_REPOSITORY"],
                     os.environ.get("GITHUB_API_URL", "https://api.github.com"))
-    rules = load_rules(args.rules, args.repository_rules)
+    try:
+        rules = load_rules(args.rules, args.repository_rules)
+    except (OSError, ValueError) as error:
+        # Invalid rules decide nothing: the check waits, and says why, until they are fixed.
+        reason = f"the risk tier rules could not be read: {error}"
+        report(f"## Review policy: not met yet\n\nThe {reason}.", "pending", f"Review policy not met yet: {reason}"[:200])
+        print(f"::error title=Review policy not met::{reason}")
+        return 1
     passed, reasons, text = review_pull_request(github, rules, event["pull_request"]["number"], args.request)
     enforced = review_rules(rules)["enforce"]
     # An unmet policy is a wait, not a failure: the app leaves the check in progress, which blocks the merge as a

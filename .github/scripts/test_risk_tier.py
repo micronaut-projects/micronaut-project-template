@@ -1442,14 +1442,18 @@ class FakeReviewGitHub:
 
 
 class RunReviewTest(unittest.TestCase):
-    def run_review(self, github, enforce, request=True, tier="T1", extra_rules="", classification=None, result=None):
+    def run_review(self, github, enforce, request=True, tier="T1", extra_rules="", classification=None, result=None,
+                   rules_path=None):
         import tempfile
         with tempfile.TemporaryDirectory() as directory:
             state_dir = os.path.join(directory, "state")
             os.makedirs(state_dir)
             if classification is not None:
                 with open(os.path.join(state_dir, "classification.json"), "w") as classification_file:
-                    json.dump(classification, classification_file)
+                    if isinstance(classification, str):
+                        classification_file.write(classification)
+                    else:
+                        json.dump(classification, classification_file)
             event_path = os.path.join(directory, "event.json")
             with open(event_path, "w") as event_file:
                 json.dump({"pull_request": {"number": 7}}, event_file)
@@ -1467,7 +1471,7 @@ class RunReviewTest(unittest.TestCase):
             cwd = os.getcwd()
             os.chdir(directory)
             try:
-                args = ["--rules", _GLOBAL, "--repository-rules", repository_rules, "review"]
+                args = ["--rules", rules_path or _GLOBAL, "--repository-rules", repository_rules, "review"]
                 code = rt.main(args + (["--request"] if request else []))
                 if result is not None:
                     with open(os.path.join(directory, "result.json")) as result_file:
@@ -1517,6 +1521,41 @@ class RunReviewTest(unittest.TestCase):
                                          classification={"head": "older", "summary": "## Risk tier: T0\n\nWhy: docs."},
                                          result=result), 1)
         self.assertIn("waiting for the risk tier of the latest commit", result["title"])
+
+    def test_review_policy_waits_on_an_unreadable_classification(self):
+        result = {}
+        self.assertEqual(self.run_review(self.approved_pull(), enforce=True, extra_rules="require_ai_pass = false\n",
+                                         classification='{"head": "' + HEAD, result=result), 1)
+        self.assertEqual(result["conclusion"], "pending")
+        self.assertIn("could not be classified", result["title"])
+
+    def test_no_review_request_on_a_tier_that_may_be_out_of_date(self):
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [], "head": {"sha": HEAD}}
+        for classification in ({"head": "older", "summary": "## Risk tier: T1\n\nWhy: x."},
+                               {"head": HEAD, "error": "RuntimeError: Jev did not answer"}):
+            github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"])
+            self.assertEqual(self.run_review(github, enforce=True, classification=classification), 1)
+            self.assertEqual(github.posts, [])
+        github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"])
+        self.run_review(github, enforce=True, classification={"head": HEAD, "summary": "## Risk tier: T1\n\nWhy: x."})
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"team_reviewers": ["reviewers"]})])
+
+    def test_an_older_classification_is_not_shown_as_the_current_one(self):
+        result = {}
+        self.run_review(self.approved_pull(), enforce=True, extra_rules="require_ai_pass = false\n",
+                        classification={"head": "older", "summary": "## Risk tier: T0\n\nWhy: docs."}, result=result)
+        self.assertNotIn("Why: docs.", result["summary"])
+
+    def test_invalid_rules_leave_review_policy_pending(self):
+        import tempfile
+        result = {}
+        with tempfile.TemporaryDirectory() as directory:
+            broken = os.path.join(directory, "broken.toml")
+            with open(broken, "w") as rules_file:
+                rules_file.write("[tiers\n")
+            self.assertEqual(self.run_review(self.approved_pull(), enforce=True, result=result, rules_path=broken), 1)
+        self.assertEqual(result["conclusion"], "pending")
+        self.assertIn("the risk tier rules could not be read", result["title"])
 
     def test_review_policy_without_a_recorded_classification_keeps_the_label(self):
         self.assertEqual(self.run_review(self.approved_pull(), enforce=True, extra_rules="require_ai_pass = false\n"), 0)
