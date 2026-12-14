@@ -1636,6 +1636,12 @@ class RunReviewTest(unittest.TestCase):
         self.assertEqual(github.deletes, [])
         self.assertIn("could not finish its review of this draft", result["summary"])
 
+    def test_an_unlabelled_given_up_draft_asks_the_owners_of_its_t2_files(self):
+        github = FakeReviewGitHub(self.draft_pull(), [self.gave_up()], [".github/workflows/ci.yml"])
+        self.run_review(github, enforce=True,
+                        extra_rules='[[review.owners]]\npaths = [".github/workflows/**"]\nowners = ["ci-owner"]\n')
+        self.assertEqual(github.posts, [("pulls/7/requested_reviewers", {"reviewers": ["ci-owner"]})])
+
     def test_a_draft_still_under_ai_review_asks_nobody_and_keeps_taking_requests_back(self):
         github = FakeReviewGitHub(self.draft_pull(["reviewers"]), [ai_review(commit="older")], ["a/src/main/A.java"])
         self.run_review(github, enforce=True)

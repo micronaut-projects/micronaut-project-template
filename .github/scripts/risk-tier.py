@@ -1986,12 +1986,15 @@ def review_pull_request(github, rules, number, request):
     # ask those owners, anything else the team, whose auto-assignment picks one member, never the author.
     ai_done = ai is None or (ai["reviewed"] and ai["state"] != "CHANGES_REQUESTED" and not ai.get("blocking"))
     # A draft the AI reviewer gave up on (its review budget used, or every run failed) would wait for nobody: drafts get
-    # no CI and are marked ready only on an approval. People are asked at once instead, the team for any tier but
-    # T2 owners', since the AI pass they stand in for is needed at every tier and drafts are not classified.
+    # no CI and are marked ready only on an approval. People are asked at once instead: the owners for T2 (by the label,
+    # or by the path rules on an unlabelled draft), otherwise the team, since the AI pass they stand in for is needed at
+    # every tier.
     gave_up_draft = bool(pull_request.get("draft")) and bool((ai or {}).get("unavailable"))
     if (policy["enforce"] and request and gave_up_draft and not skipped and not passed and not blockers):
-        users, team = review_requests(policy, "T2" if tier == "T2" else "T1", author, paths, codeowners, approvers,
-                                      asked, teams)
+        # Drafts are not classified: without a label, the path rules alone say whether owners are needed.
+        path_t2 = any(file_tier(path, rules) == "T2" for path in paths)
+        users, team = review_requests(policy, "T2" if tier == "T2" or (tier is None and path_t2) else "T1", author,
+                                      paths, codeowners, approvers, asked, teams)
         if users or team:
             who = " and ".join(filter(None, [", ".join(users), team and f"the {team} team, whose auto-assignment "
                                                                          f"picks one member"]))
