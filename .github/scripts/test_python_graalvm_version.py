@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Unit tests for python-graalvm-version.py. Run with: python3 .github/scripts/test_python_graalvm_version.py"""
+import http.client
 import importlib.util
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 
 sys.dont_write_bytecode = True
 
@@ -144,6 +147,72 @@ class ResolveTest(unittest.TestCase):
         self.write("gradle.properties", "python-ci-graalvm-version=latest\n")
         with self.assertRaisesRegex(pgv.ResolutionError, "is not a GraalVM version"):
             self.resolve()
+
+
+class FakeResponse(io.BytesIO):
+    pass
+
+
+class FetchTest(unittest.TestCase):
+    MIRRORED_POM = ("https://maven-central.storage-download.googleapis.com/maven2/"
+                    "io/micronaut/micronaut-core-bom/5.2.23/micronaut-core-bom-5.2.23.pom")
+
+    def urlopen(self, answers):
+        """A fake urlopen that answers each URL from answers: a body, or an exception, per request in turn."""
+        self.requests = []
+
+        def urlopen(request, timeout):
+            url = request.full_url
+            self.requests.append(url)
+            answer = answers[url].pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return FakeResponse(answer.encode("utf-8"))
+        return urlopen
+
+    @staticmethod
+    def http_error(url, code):
+        return urllib.error.HTTPError(url, code, "error", {}, None)
+
+    def test_central_goes_to_mirror_first(self):
+        urlopen = self.urlopen({self.MIRRORED_POM: ["mirrored"]})
+        self.assertEqual("mirrored", pgv.fetch(RELEASE_POM, urlopen))
+        self.assertEqual([self.MIRRORED_POM], self.requests)
+
+    def test_falls_back_to_central_when_mirror_lacks_file(self):
+        urlopen = self.urlopen({self.MIRRORED_POM: [self.http_error(self.MIRRORED_POM, 404)],
+                                RELEASE_POM: ["central"]})
+        self.assertEqual("central", pgv.fetch(RELEASE_POM, urlopen))
+        self.assertEqual([self.MIRRORED_POM, RELEASE_POM], self.requests)
+
+    def test_retries_mirror_before_falling_back(self):
+        error = urllib.error.URLError("timed out")
+        urlopen = self.urlopen({self.MIRRORED_POM: [error, error, error], RELEASE_POM: ["central"]})
+        self.assertEqual("central", pgv.fetch(RELEASE_POM, urlopen))
+        self.assertEqual([self.MIRRORED_POM] * 3 + [RELEASE_POM], self.requests)
+
+    def test_falls_back_to_central_when_mirror_cuts_responses_short(self):
+        short = http.client.IncompleteRead(b"<proj", 100)
+        urlopen = self.urlopen({self.MIRRORED_POM: [short, short, short], RELEASE_POM: ["central"]})
+        self.assertEqual("central", pgv.fetch(RELEASE_POM, urlopen))
+        self.assertEqual([self.MIRRORED_POM] * 3 + [RELEASE_POM], self.requests)
+
+    def test_retries_rate_limit(self):
+        urlopen = self.urlopen({self.MIRRORED_POM: [self.http_error(self.MIRRORED_POM, 429), "mirrored"]})
+        self.assertEqual("mirrored", pgv.fetch(RELEASE_POM, urlopen))
+        self.assertEqual([self.MIRRORED_POM] * 2, self.requests)
+
+    def test_reports_every_source(self):
+        urlopen = self.urlopen({self.MIRRORED_POM: [self.http_error(self.MIRRORED_POM, 404)],
+                                RELEASE_POM: [self.http_error(RELEASE_POM, 429)] * 3})
+        with self.assertRaisesRegex(pgv.ResolutionError, "googleapis.*404.*repo.maven.apache.org.*429"):
+            pgv.fetch(RELEASE_POM, urlopen)
+
+    def test_snapshots_have_no_mirror(self):
+        url = f"{SNAPSHOT_BASE}/maven-metadata.xml"
+        urlopen = self.urlopen({url: ["metadata"]})
+        self.assertEqual("metadata", pgv.fetch(url, urlopen))
+        self.assertEqual([url], self.requests)
 
 
 class MainTest(unittest.TestCase):
