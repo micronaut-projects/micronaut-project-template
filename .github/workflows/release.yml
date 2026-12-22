@@ -10,6 +10,11 @@ on:
 jobs:
   release:
     outputs:
+      # Whether the release is on Maven Central. The later jobs depend on this and not on the result of this job, which
+      # can still fail after publishing.
+      published: ${{ steps.publish.outcome == 'success' }}
+      # Whether the later jobs can download the published artifacts from this run.
+      artifacts_uploaded: ${{ steps.upload_artifacts.outcome == 'success' }}
       # Handle of the file listing the artifact hashes, for the provenance generator. A file, because the list for a
       # large module no longer fits in a job output or an environment variable.
       subjects: ${{ steps.subjects.outputs.handle }}
@@ -75,10 +80,12 @@ jobs:
           name: docs
           path: build/docs
           retention-days: 5
-      # The result of this job is the result of the release: once this step succeeds, the release is on Maven Central.
-      # Everything after it (provenance, release assets, docs, post-release) runs in its own job, which can be re-run
-      # alone and never turns the run red.
+      # The result of this step is the result of the release: once it succeeds, the release is on Maven Central, and this
+      # job must not be re-run, since it would publish the same version again. So the steps after it may not fail the job.
+      # Everything else (provenance, release assets, docs, post-release) runs in its own job, which can be re-run alone
+      # and never turns the run red.
       - name: Publish to Sonatype OSSRH
+        id: publish
         env:
           SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
           SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
@@ -92,6 +99,8 @@ jobs:
           # The artifacts stored locally will be used to generate the SLSA provenance.
           ./gradlew publishToMavenCentral --publishing-type=AUTOMATIC
       - name: Upload build artifacts
+        id: upload_artifacts
+        continue-on-error: true # Reported by the summary job.
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: gradle-build-outputs
@@ -117,7 +126,7 @@ jobs:
 
   provenance:
     needs: [release]
-    if: needs.release.result == 'success' && needs.release.outputs.subjects != ''
+    if: ${{ !cancelled() && needs.release.outputs.published == 'true' && needs.release.outputs.subjects != '' }}
     permissions:
       actions: read # To read the workflow path.
       id-token: write # To sign the provenance.
@@ -131,7 +140,8 @@ jobs:
 
   github_release:
     needs: [release]
-    if: needs.release.result == 'success' && startsWith(github.ref, 'refs/tags/')
+    # Without the uploaded artifacts there is nothing to attach; the summary job reports that.
+    if: ${{ !cancelled() && needs.release.outputs.published == 'true' && needs.release.outputs.artifacts_uploaded == 'true' && startsWith(github.ref, 'refs/tags/') }}
     continue-on-error: true
     permissions:
       contents: write # To add assets to a release.
@@ -156,7 +166,7 @@ jobs:
 
   docs:
     needs: [release]
-    if: needs.release.result == 'success'
+    if: ${{ !cancelled() && needs.release.outputs.published == 'true' }}
     continue-on-error: true
     runs-on: ubuntu-latest
     steps:
@@ -192,7 +202,7 @@ jobs:
   # Next snapshot version and milestones. Runs whenever publishing succeeded, whatever happened to the docs or provenance.
   post_release:
     needs: [release]
-    if: needs.release.result == 'success'
+    if: ${{ !cancelled() && needs.release.outputs.published == 'true' }}
     continue-on-error: true
     runs-on: ubuntu-latest
     steps:
@@ -221,7 +231,9 @@ jobs:
       - name: Write the release summary
         env:
           GH_TOKEN: ${{ github.token }}
-          PUBLISHED: ${{ needs.release.result }}
+          PUBLISHED: ${{ needs.release.outputs.published }}
+          ARTIFACTS_UPLOADED: ${{ needs.release.outputs.artifacts_uploaded }}
+          RELEASE_JOB: ${{ needs.release.result }}
           PROVENANCE: ${{ needs.provenance.outputs.outcome || needs.provenance.result }}
           ASSETS: ${{ needs.github_release.result }}
           DOCS: ${{ needs.docs.result }}
@@ -236,25 +248,50 @@ jobs:
           if [ "$(conclusion github_release)" = failure ]; then ASSETS=failure; fi
           if [ "$(conclusion docs)" = failure ]; then DOCS=failure; fi
           if [ "$(conclusion post_release)" = failure ]; then POST_RELEASE=failure; fi
-          if [ "${PUBLISHED}" = success ] && [ "${PROVENANCE}" = skipped ]; then PROVENANCE="failure (no subjects)"; fi
-          if [ "${PUBLISHED}" = success ]; then published="yes"; else published="no (${PUBLISHED})"; fi
+          if [ "${PUBLISHED}" = true ] && [ "${PROVENANCE}" = skipped ]; then PROVENANCE="failure (no subjects)"; fi
+          if [ "${PUBLISHED}" = true ]; then
+            published="yes"
+          elif [ "${PUBLISHED}" = false ]; then
+            published="no (${RELEASE_JOB})"
+          else
+            published="unknown (${RELEASE_JOB})" # The job ended without setting its outputs, e.g. a lost runner.
+          fi
+          artifacts=skipped
+          if [ "${PUBLISHED}" = true ]; then
+            if [ "${ARTIFACTS_UPLOADED}" = true ]; then
+              artifacts=success
+            else
+              artifacts=failure
+              ASSETS="skipped (no build artifacts)"
+            fi
+          fi
           {
             echo "## Release ${GITHUB_REF_NAME}"
             echo
             echo "| Step | Result |"
             echo "|---|---|"
             echo "| Published to Maven Central | ${published} |"
+            echo "| Build artifacts uploaded to this run | ${artifacts} |"
             echo "| Docs | ${DOCS} |"
             echo "| Provenance | ${PROVENANCE} |"
             echo "| Release assets | ${ASSETS} |"
             echo "| Post-release (next snapshot, milestones) | ${POST_RELEASE} |"
             echo
             echo "Re-run a failed job on its own from ${RUN_URL}."
+            if [ "${PUBLISHED}" = true ]; then
+              echo "Do not re-run the \`release\` job or all jobs: that would publish the same version again."
+            fi
           } >> "${GITHUB_STEP_SUMMARY}"
           for item in "Docs:${DOCS}" "Provenance:${PROVENANCE}" "Release assets:${ASSETS}" "Post-release:${POST_RELEASE}"; do
             if [[ "${item#*:}" == failure* ]]; then echo "::warning::${item%%:*} failed after publishing; re-run that job."; fi
           done
-          if [ "${PUBLISHED}" != success ]; then
+          if [ "${artifacts}" = failure ]; then
+            echo "::warning::The release was published to Maven Central, but uploading its build artifacts to this run failed, so artifacts.zip was not attached to the GitHub release. Do not re-run the release job; attach the files from Maven Central by hand."
+          fi
+          if [ "${PUBLISHED}" = false ]; then
             echo "::error::The release was not published to Maven Central."
+            exit 1
+          elif [ "${PUBLISHED}" != true ]; then
+            echo "::error::The release job did not report whether it published. Check Maven Central before re-running it."
             exit 1
           fi

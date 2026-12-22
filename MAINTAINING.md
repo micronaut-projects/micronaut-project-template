@@ -550,6 +550,10 @@ A red release run means the release was not published to Maven Central. A job th
 run green with a warning, and the run's summary lists the result of each step. Re-run that job on its own from the run
 page; post-release is not idempotent, so check the version and milestones before re-running it.
 
+Do not re-run the `release` job, or all jobs, once the summary says the release was published: that would publish the
+same version again. If publishing succeeded but uploading the build artifacts to the run failed, the summary says so,
+docs and post-release still run, and `artifacts.zip` has to be attached to the GitHub release by hand.
+
 If everything goes well, you now need to manually trigger the Maven Central publishing workflow via the GitHub UI.
 
 If there is an issue with the release, it's important not to trigger the Maven Central publishing workflow because once
