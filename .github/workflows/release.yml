@@ -10,9 +10,10 @@ on:
 jobs:
   release:
     outputs:
-      # Whether the release is on Maven Central. The later jobs depend on this and not on the result of this job, which
-      # can still fail after publishing.
-      published: ${{ steps.publish.outcome == 'success' }}
+      # The outcome of the publish step: `success` means the release is on Maven Central. The later jobs depend on this
+      # and not on the result of this job, which can still fail after publishing. `cancelled`, or no value when the
+      # runner was lost, leaves open whether the release was published.
+      publish_outcome: ${{ steps.publish.outcome }}
       # Whether the later jobs can download the published artifacts from this run.
       artifacts_uploaded: ${{ steps.upload_artifacts.outcome == 'success' }}
       # Handle of the file listing the artifact hashes, for the provenance generator. A file, because the list for a
@@ -105,6 +106,7 @@ jobs:
         with:
           name: gradle-build-outputs
           path: build/repo
+          if-no-files-found: error # The default only warns, and the step would count as uploaded.
           retention-days: 5
       - name: Generate subjects
         continue-on-error: true
@@ -126,7 +128,7 @@ jobs:
 
   provenance:
     needs: [release]
-    if: ${{ !cancelled() && needs.release.outputs.published == 'true' && needs.release.outputs.subjects != '' }}
+    if: ${{ !cancelled() && needs.release.outputs.publish_outcome == 'success' && needs.release.outputs.subjects != '' }}
     permissions:
       actions: read # To read the workflow path.
       id-token: write # To sign the provenance.
@@ -141,7 +143,7 @@ jobs:
   github_release:
     needs: [release]
     # Without the uploaded artifacts there is nothing to attach; the summary job reports that.
-    if: ${{ !cancelled() && needs.release.outputs.published == 'true' && needs.release.outputs.artifacts_uploaded == 'true' && startsWith(github.ref, 'refs/tags/') }}
+    if: ${{ !cancelled() && needs.release.outputs.publish_outcome == 'success' && needs.release.outputs.artifacts_uploaded == 'true' && startsWith(github.ref, 'refs/tags/') }}
     continue-on-error: true
     permissions:
       contents: write # To add assets to a release.
@@ -166,7 +168,7 @@ jobs:
 
   docs:
     needs: [release]
-    if: ${{ !cancelled() && needs.release.outputs.published == 'true' }}
+    if: ${{ !cancelled() && needs.release.outputs.publish_outcome == 'success' }}
     continue-on-error: true
     runs-on: ubuntu-latest
     steps:
@@ -202,7 +204,7 @@ jobs:
   # Next snapshot version and milestones. Runs whenever publishing succeeded, whatever happened to the docs or provenance.
   post_release:
     needs: [release]
-    if: ${{ !cancelled() && needs.release.outputs.published == 'true' }}
+    if: ${{ !cancelled() && needs.release.outputs.publish_outcome == 'success' }}
     continue-on-error: true
     runs-on: ubuntu-latest
     steps:
@@ -231,7 +233,7 @@ jobs:
       - name: Write the release summary
         env:
           GH_TOKEN: ${{ github.token }}
-          PUBLISHED: ${{ needs.release.outputs.published }}
+          PUBLISHED: ${{ needs.release.outputs.publish_outcome }}
           ARTIFACTS_UPLOADED: ${{ needs.release.outputs.artifacts_uploaded }}
           RELEASE_JOB: ${{ needs.release.result }}
           PROVENANCE: ${{ needs.provenance.outputs.outcome || needs.provenance.result }}
@@ -248,16 +250,16 @@ jobs:
           if [ "$(conclusion github_release)" = failure ]; then ASSETS=failure; fi
           if [ "$(conclusion docs)" = failure ]; then DOCS=failure; fi
           if [ "$(conclusion post_release)" = failure ]; then POST_RELEASE=failure; fi
-          if [ "${PUBLISHED}" = true ] && [ "${PROVENANCE}" = skipped ]; then PROVENANCE="failure (no subjects)"; fi
-          if [ "${PUBLISHED}" = true ]; then
+          if [ "${PUBLISHED}" = success ] && [ "${PROVENANCE}" = skipped ]; then PROVENANCE="failure (no subjects)"; fi
+          if [ "${PUBLISHED}" = success ]; then
             published="yes"
-          elif [ "${PUBLISHED}" = false ]; then
+          elif [ "${PUBLISHED}" = failure ] || [ "${PUBLISHED}" = skipped ]; then
             published="no (${RELEASE_JOB})"
           else
-            published="unknown (${RELEASE_JOB})" # The job ended without setting its outputs, e.g. a lost runner.
+            published="unknown (${RELEASE_JOB})" # Publishing was interrupted, or the job ended without setting its outputs.
           fi
           artifacts=skipped
-          if [ "${PUBLISHED}" = true ]; then
+          if [ "${PUBLISHED}" = success ]; then
             if [ "${ARTIFACTS_UPLOADED}" = true ]; then
               artifacts=success
             else
@@ -278,7 +280,7 @@ jobs:
             echo "| Post-release (next snapshot, milestones) | ${POST_RELEASE} |"
             echo
             echo "Re-run a failed job on its own from ${RUN_URL}."
-            if [ "${PUBLISHED}" = true ]; then
+            if [ "${PUBLISHED}" = success ]; then
               echo "Do not re-run the \`release\` job or all jobs: that would publish the same version again."
             fi
           } >> "${GITHUB_STEP_SUMMARY}"
@@ -288,10 +290,10 @@ jobs:
           if [ "${artifacts}" = failure ]; then
             echo "::warning::The release was published to Maven Central, but uploading its build artifacts to this run failed, so artifacts.zip was not attached to the GitHub release. Do not re-run the release job; attach the files from Maven Central by hand."
           fi
-          if [ "${PUBLISHED}" = false ]; then
+          if [ "${PUBLISHED}" = failure ] || [ "${PUBLISHED}" = skipped ]; then
             echo "::error::The release was not published to Maven Central."
             exit 1
-          elif [ "${PUBLISHED}" != true ]; then
-            echo "::error::The release job did not report whether it published. Check Maven Central before re-running it."
+          elif [ "${PUBLISHED}" != success ]; then
+            echo "::error::It is unknown whether the release was published. Check Maven Central for this version before re-running the release job."
             exit 1
           fi

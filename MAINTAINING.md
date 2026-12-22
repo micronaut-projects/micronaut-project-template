@@ -546,8 +546,10 @@ will kick off, performing the following steps:
   * Determines the next patch version, and sets it as a `SNAPSHOT` version.
   * Closes the milestone that matches the release version, and creates a new one for the next patch.
 
-A red release run means the release was not published to Maven Central. A job that fails after publishing leaves the
-run green with a warning, and the run's summary lists the result of each step. Re-run that job on its own from the run
+A red release run means the release was not published to Maven Central, or that this is unknown because publishing was
+interrupted. The run's summary says which: if it is unknown, check Maven Central for the version before re-running the
+`release` job. A job that fails after publishing leaves the run green with a warning, and the summary lists the result
+of each step. Re-run that job on its own from the run
 page; post-release is not idempotent, so check the version and milestones before re-running it.
 
 Do not re-run the `release` job, or all jobs, once the summary says the release was published: that would publish the
