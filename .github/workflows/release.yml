@@ -11,8 +11,9 @@ jobs:
   release:
     outputs:
       # The outcome of the publish step: `success` means the release is on Maven Central. The later jobs depend on this
-      # and not on the result of this job, which can still fail after publishing. `cancelled`, or no value when the
-      # runner was lost, leaves open whether the release was published.
+      # and not on the result of this job, which can still fail after publishing. `skipped` means it was
+      # not published. Anything else (`failure`, `cancelled`, or no value when the runner was lost) leaves that open:
+      # Sonatype may have accepted the deployment before the step ended.
       publish_outcome: ${{ steps.publish.outcome }}
       # Whether the later jobs can download the published artifacts from this run.
       artifacts_uploaded: ${{ steps.upload_artifacts.outcome == 'success' }}
@@ -253,10 +254,10 @@ jobs:
           if [ "${PUBLISHED}" = success ] && [ "${PROVENANCE}" = skipped ]; then PROVENANCE="failure (no subjects)"; fi
           if [ "${PUBLISHED}" = success ]; then
             published="yes"
-          elif [ "${PUBLISHED}" = failure ] || [ "${PUBLISHED}" = skipped ]; then
+          elif [ "${PUBLISHED}" = skipped ]; then
             published="no (${RELEASE_JOB})"
           else
-            published="unknown (${RELEASE_JOB})" # Publishing was interrupted, or the job ended without setting its outputs.
+            published="unknown (${RELEASE_JOB})" # Sonatype may have accepted the deployment.
           fi
           artifacts=skipped
           if [ "${PUBLISHED}" = success ]; then
@@ -290,10 +291,10 @@ jobs:
           if [ "${artifacts}" = failure ]; then
             echo "::warning::The release was published to Maven Central, but uploading its build artifacts to this run failed, so artifacts.zip was not attached to the GitHub release. Do not re-run the release job; attach the files from Maven Central by hand."
           fi
-          if [ "${PUBLISHED}" = failure ] || [ "${PUBLISHED}" = skipped ]; then
+          if [ "${PUBLISHED}" = skipped ]; then
             echo "::error::The release was not published to Maven Central."
             exit 1
           elif [ "${PUBLISHED}" != success ]; then
-            echo "::error::It is unknown whether the release was published. Check Maven Central for this version before re-running the release job."
+            echo "::error::Publishing failed or was interrupted, so it is unknown whether the release was published. Check Maven Central for this version before re-running the release job."
             exit 1
           fi
