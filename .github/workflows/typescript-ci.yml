@@ -24,19 +24,56 @@ jobs:
     if: github.repository != 'micronaut-projects/micronaut-project-template' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     outputs:
-      present: ${{ steps.detect.outputs.present }}
+      present: ${{ steps.registered.outputs.present }}
       graalvm-version: ${{ steps.graalvm.outputs.version }}
       graalvm-java-version: ${{ steps.graalvm.outputs.java-version }}
     steps:
       - name: "📥 Checkout repository"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: "🔍 Detect TypeScript projects"
-        id: detect
+      - name: "🔍 Look for the plugin in the build"
+        id: mentioned
         # Whether the build names the plugin at all. Whether a project applies it is for Gradle to say, below.
         run: python3 .github/scripts/typescript-projects.py mentioned
+
+      - name: "🔧 Setup GraalVM CE"
+        if: steps.mentioned.outputs.present == 'true'
+        # The JDK of the regular build: reading the build needs no compiler, and most of what is asked here has no
+        # GraalVM version to find.
+        uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
+        with:
+          distribution: 'graalvm'
+          java-version: '25'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: "🔧 Setup Gradle"
+        if: steps.mentioned.outputs.present == 'true'
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        with:
+          develocity-access-key: >-
+            ${{ (github.event_name == 'push' && secrets.GRADLE_ENTERPRISE_ACCESS_KEY) ||
+                (github.event_name != 'push' && (secrets.DEVELOCITY_PULL_REQUEST_ACCESS_KEY || secrets.GRADLE_ENTERPRISE_ACCESS_KEY)) ||
+                '' }}
+
+      - name: "❓ Optional setup step"
+        if: steps.mentioned.outputs.present == 'true'
+        run: |
+          [ -f ./setup.sh ] && ./setup.sh || [ ! -f ./setup.sh ]
+
+      - name: "🔍 Look for the typescriptCheck task"
+        id: registered
+        if: steps.mentioned.outputs.present == 'true'
+        # The plugin registers it where a project applies it, however the build does so. A build that fails here fails
+        # the job, rather than pass for one without TypeScript.
+        env:
+          GH_TOKEN_PUBLIC_REPOS_READONLY: ${{ secrets.GH_TOKEN_PUBLIC_REPOS_READONLY }}
+          GH_USERNAME: ${{ secrets.GH_USERNAME }}
+        run: |
+          ./gradlew :tasks --group verification --console=plain --no-daemon > "$RUNNER_TEMP/tasks.txt"
+          python3 .github/scripts/typescript-projects.py registered "$RUNNER_TEMP/tasks.txt"
+
       - name: "🔍 Detect the GraalVM version"
         id: graalvm
-        if: steps.detect.outputs.present == 'true'
+        if: steps.registered.outputs.present == 'true'
         # GraalJS and GraalPy are released together, on one Truffle line: the script finds it for both.
         run: python3 .github/scripts/python-graalvm-version.py
   build:
@@ -90,19 +127,7 @@ jobs:
         run: |
           [ -f ./setup.sh ] && ./setup.sh || [ ! -f ./setup.sh ]
 
-      - name: "🔍 Look for the typescriptCheck task"
-        id: registered
-        # The plugin registers it where a project applies it, however the build does so. A build that fails here fails
-        # the job, rather than pass for one without TypeScript.
-        env:
-          GH_TOKEN_PUBLIC_REPOS_READONLY: ${{ secrets.GH_TOKEN_PUBLIC_REPOS_READONLY }}
-          GH_USERNAME: ${{ secrets.GH_USERNAME }}
-        run: |
-          ./gradlew :tasks --group verification --console=plain --no-daemon > "$RUNNER_TEMP/tasks.txt"
-          python3 .github/scripts/typescript-projects.py registered "$RUNNER_TEMP/tasks.txt"
-
       - name: "🟦 Build the TypeScript test suite with Gradle"
-        if: steps.registered.outputs.present == 'true'
         env:
           GH_TOKEN_PUBLIC_REPOS_READONLY: ${{ secrets.GH_TOKEN_PUBLIC_REPOS_READONLY }}
           GH_USERNAME: ${{ secrets.GH_USERNAME }}
@@ -110,7 +135,7 @@ jobs:
           ./gradlew typescriptCheck -Pmicronaut.typescript.provision --no-daemon --continue
 
       - name: "📊 Publish Test Report"
-        if: always() && steps.registered.outputs.present == 'true'
+        if: always()
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6
         with:
           check_name: TypeScript CI / Test Report

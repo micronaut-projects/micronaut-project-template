@@ -29,6 +29,9 @@ class MentionedTest(unittest.TestCase):
             "gradle/other.versions.toml": f'typescript = "{PLUGIN}:8.4.0"',
             "buildSrc/src/main/kotlin/example.gradle.kts": f"plugins {{ `{PLUGIN}` }}",
             "buildSrc/src/main/java/Example.java": f'project.getPluginManager().apply("{PLUGIN}");',
+            "buildSrc/src/main/java/io/micronaut/build/Example.java": f'plugins.apply("{PLUGIN}");',
+            "buildSrc/src/main/groovy/io/micronaut/build/example.gradle": f"plugins {{ id '{PLUGIN}' }}",
+            "buildSrc/src/main/groovy/Example.groovy": "project.pluginManager.apply(MicronautTypeScriptPlugin)",
         }.items():
             with self.subTest(path), tempfile.TemporaryDirectory() as root:
                 self.assertFalse(projects.mentioned(root))
@@ -41,6 +44,7 @@ class MentionedTest(unittest.TestCase):
             self.write(root, "build.gradle", f"import {PLUGIN}.TypeScriptTools\nplugins {{ id '{PLUGIN}-other' }}")
             self.write(root, "README.md", f'apply "{PLUGIN}"')
             self.write(root, "checkouts/other/build.gradle", f"plugins {{ id '{PLUGIN}' }}")
+            self.write(root, "buildSrc/build/generated/Example.java", f'plugins.apply("{PLUGIN}");')
             self.assertFalse(projects.mentioned(root))
 
 
