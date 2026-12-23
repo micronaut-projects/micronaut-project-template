@@ -101,7 +101,8 @@
       "org-sync.yml",
       "t0-automerge.yml",
       "kpi-report.yml",
-      "python-graalvm-version-tests.yml"
+      "python-graalvm-version-tests.yml",
+      "typescript-projects-tests.yml"
     ]
   },
   "files": [
@@ -116,6 +117,7 @@
     ".github/scripts/vulnerability-audit-filter.py",
     ".github/scripts/risk-tier.py",
     ".github/scripts/python-graalvm-version.py",
+    ".github/scripts/typescript-projects.py",
     ".github/ISSUE_TEMPLATE/bug_report.yaml",
     ".github/ISSUE_TEMPLATE/config.yml",
     ".github/ISSUE_TEMPLATE/new_feature.yaml",

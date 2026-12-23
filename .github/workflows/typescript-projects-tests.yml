@@ -1,0 +1,30 @@
+name: TypeScript CI project detection tests
+# Runs the unit tests of .github/scripts/typescript-projects.py, which typescript-ci.yml uses to tell whether a
+# repository has TypeScript test suites. typescript-ci.yml skips the template itself, so only these tests run the script
+# before it syncs to other repositories. Only the template runs them: neither this workflow nor the test file is synced.
+on:
+  push:
+    paths:
+      - ".github/workflows/typescript-projects-tests.yml"
+      - ".github/workflows/typescript-ci.yml"
+      - ".github/scripts/typescript-projects.py"
+      - ".github/scripts/test_typescript_projects.py"
+  pull_request:
+    paths:
+      - ".github/workflows/typescript-projects-tests.yml"
+      - ".github/workflows/typescript-ci.yml"
+      - ".github/scripts/typescript-projects.py"
+      - ".github/scripts/test_typescript_projects.py"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.repository == 'micronaut-projects/micronaut-project-template'
+    runs-on: ubuntu-latest
+    steps:
+      - name: "📥 Checkout repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: "🧪 Run the tests"
+        run: python3 .github/scripts/test_typescript_projects.py -v
