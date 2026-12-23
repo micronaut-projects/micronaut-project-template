@@ -23,6 +23,9 @@ jobs:
     name: "detect"
     if: github.repository != 'micronaut-projects/micronaut-project-template' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
+    env:
+      # As in the build job: only a push writes to the remote build cache, also where buildSrc is compiled.
+      ORG_GRADLE_PROJECT_cachePush: ${{ github.event_name == 'push' }}
     outputs:
       present: ${{ steps.registered.outputs.present }}
       graalvm-version: ${{ steps.graalvm.outputs.version }}
