@@ -86,6 +86,31 @@
       "groupName": "micronaut-build",
       "groupSlug": "micronaut-build",
       "separateMinorPatch": true
+    },
+    {
+      "description": "The npm packages of the TypeScript tests, which .github/typescript/package.json pins and its lock pins by checksum: one pull request for all of them, of exact versions a week old, that never merges itself, since a release of a JavaScript package that breaks the tests is as likely in a patch as in a major. New major versions wait for approval on the dependency dashboard, and then come together in a second grouped pull request, apart from the minor and patch updates",
+      "matchManagers": ["npm"],
+      "matchFileNames": [".github/typescript/**"],
+      "rangeStrategy": "pin",
+      "minimumReleaseAge": "7 days",
+      "internalChecksFilter": "strict",
+      "automerge": false,
+      "groupName": "TypeScript test tools",
+      "groupSlug": "typescript-test-tools"
+    },
+    {
+      "description": "A new major version of a package of the TypeScript tests, such as of Vitest, which the TypeScript run time is written for, waits for approval on the dependency dashboard. It keeps the group, and Renovate puts the majors of a group on a branch of their own (separateMajorMinor)",
+      "matchManagers": ["npm"],
+      "matchFileNames": [".github/typescript/**"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "The TypeScript compiler, one package for each platform built from one release: from a beta or a release candidate it moves to a later one of the same release, and to stable releases; never to the nightly -dev builds, which are of the same release and would otherwise come every week. Each release needs syntax tables of its own (inject-typescript/generate-syntax-tables.mjs in micronaut-core), and the build fails until they are added to the pull request",
+      "matchManagers": ["npm"],
+      "matchFileNames": [".github/typescript/**"],
+      "matchPackageNames": ["/^@typescript\\/typescript-/"],
+      "allowedVersions": "!/-dev\\./"
     }
   ]
 }
