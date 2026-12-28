@@ -2034,6 +2034,7 @@ class RunReviewTest(unittest.TestCase):
                 ([], [check("lint")], None, 0),
                 ([on_draft], [check("build", conclusion="skipped"), check("lint")], None, 0),
                 ([on_draft, ("queued", after)], [check("build", conclusion="skipped")], None, 0),
+                ([("success", before), ("queued", after)], [check("build")], None, 0),
                 ([on_draft, ("in_progress", after)], [check("build", status="queued")], None, 0),
                 # The runs cannot be read: wait for the next event, unless there is no access to them at all.
                 (http_error(502), [passed], None, 0),
@@ -2055,6 +2056,11 @@ class RunReviewTest(unittest.TestCase):
                                       ci_runs=runs)
             self.run_review(github, enforce=True, repository_rules_text=rules)
             self.assertEqual(len(github.posts), posts, (runs, checks, rules))
+        # Java CI does not run for a base branch that is no release branch, as in a stack.
+        stacked = dict(pull, base={"ref": "feature", "repo": repo})
+        github = FakeReviewGitHub(stacked, [ai_review()], ["a/src/main/A.java"], checks=[check("lint")], statuses=cla)
+        self.run_review(github, enforce=True)
+        self.assertEqual(len(github.posts), 1)
         # The CI of a fork may wait for a maintainer to start it, so a fork does not wait for it.
         fork = dict(pull, head={"sha": HEAD, "repo": {"full_name": "someone/x"}})
         github = FakeReviewGitHub(fork, [ai_review()], ["a/src/main/A.java"], statuses=cla)
