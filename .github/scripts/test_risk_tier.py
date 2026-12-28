@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for risk-tier.py. Run with: python3 .github/scripts/test_risk_tier.py"""
+import base64
 import importlib.util
 import json
 import os
@@ -1466,7 +1467,8 @@ class RunBackfillTest(unittest.TestCase):
 
 class FakeReviewGitHub:
     def __init__(self, pull_request, reviews, files, load=None, checks=None, statuses=None, commit_pulls=None,
-                 commits=None):
+                 commits=None, contents=None):
+        self.contents = contents or {}
         self.pull_request, self.reviews, self.files, self.load = pull_request, reviews, files, load or {}
         self.commits = commits or {}
         self.checks, self.statuses, self.commit_pulls = checks or [], statuses or [], commit_pulls or []
@@ -1492,6 +1494,8 @@ class FakeReviewGitHub:
             return self.commit_pulls, ""
         if path.startswith("commits/"):
             return self.commits.get(path.split("/", 1)[1], {}), ""
+        if path.startswith("contents/") and path.split("/", 1)[1] in self.contents:
+            return {"content": base64.b64encode(self.contents[path.split("/", 1)[1]].encode()).decode()}, ""
         if "search/issues" in path:
             login = path.split("review-requested%3A", 1)[1].split("%20", 1)[0]
             return {"total_count": self.load.get(login, 0)}, ""
@@ -2034,6 +2038,29 @@ class RunReviewTest(unittest.TestCase):
             if path.startswith("rules/") else github.reviews)
         self.run_review(github, enforce=True)
         self.assertEqual(github.posts, [])
+
+    def test_branch_without_a_sonar_step_waits_for_ci_only(self):
+        repo = {"full_name": "micronaut-projects/x"}
+        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [],
+                "head": {"sha": HEAD, "repo": repo}, "base": {"ref": "5.0.x", "repo": repo}}
+        no_sonar = "SONAR_TOKEN: x\nrun: ./gradlew check\n# ./gradlew sonar"
+        ci, cla = check("build (17)"), [{"context": "license/cla", "state": "success"}]
+        more = '[review]\nwait_for_checks = ["SonarCloud Code Analysis", "Other"]\n'
+        for workflow, checks, rules, posts in (
+                (no_sonar, [ci], None, 1),
+                ("run: ./gradlew sonar --continue", [ci], None, 0),
+                ("run: |\n  ./gradlew --continue \\\n    sonar", [ci], None, 0),
+                # CI has not started, or was skipped: nobody is asked yet.
+                (no_sonar, [], None, 0),
+                (no_sonar, [check("build (17)", conclusion="skipped")], None, 0),
+                (no_sonar, [ci, check("build (21)", status="in_progress")], None, 0),
+                # Other checks to wait for still count.
+                (no_sonar, [ci], more, 0),
+                (no_sonar, [ci, check("Other", app=1)], more, 1)):
+            github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"], checks=checks, statuses=cla,
+                                      contents={".github/workflows/gradle.yml?ref=5.0.x": workflow})
+            self.run_review(github, enforce=True, repository_rules_text=rules)
+            self.assertEqual(len(github.posts), posts, (workflow, checks, rules))
 
     def test_rule_owners_replace_codeowners(self):
         policy = rt.review_rules({"review": {"owners": [{"paths": ["a/**"], "owners": ["x"]}]}})
