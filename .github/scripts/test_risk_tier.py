@@ -2039,17 +2039,31 @@ class RunReviewTest(unittest.TestCase):
         self.run_review(github, enforce=True)
         self.assertEqual(github.posts, [])
 
+    def test_runs_sonar_reads_the_task_of_the_workflow(self):
+        for workflow, expected in (
+                ("run: ./gradlew sonar --continue", True),
+                ("run: ./gradlew check sonarqube", True),
+                ("run: |\n  ./gradlew \\\n    :sonar", True),
+                ("run: >-\n  ./gradlew\n  sonar", True),
+                ("run: ./gradlew check", False),
+                ("run: ./gradlew check # sonar is disabled", False),
+                ("# run: ./gradlew sonar\nrun: ./gradlew check", False),
+                ("env:\n  SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}\nrun: ./gradlew check -Dsonar.skip=true", False)):
+            github = FakeReviewGitHub({}, [], [], contents={".github/workflows/gradle.yml?ref=5.0.x": workflow})
+            self.assertEqual(rt.runs_sonar(github, "5.0.x"), expected, workflow)
+        # Unknown: wait.
+        self.assertTrue(rt.runs_sonar(FakeReviewGitHub({}, [], []), "5.0.x"))
+
     def test_branch_without_a_sonar_step_waits_for_ci_only(self):
         repo = {"full_name": "micronaut-projects/x"}
         pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [],
                 "head": {"sha": HEAD, "repo": repo}, "base": {"ref": "5.0.x", "repo": repo}}
-        no_sonar = "SONAR_TOKEN: x\nrun: ./gradlew check\n# ./gradlew sonar"
+        no_sonar = "run: ./gradlew check"
         ci, cla = check("build (17)"), [{"context": "license/cla", "state": "success"}]
         more = '[review]\nwait_for_checks = ["SonarCloud Code Analysis", "Other"]\n'
         for workflow, checks, rules, posts in (
                 (no_sonar, [ci], None, 1),
                 ("run: ./gradlew sonar --continue", [ci], None, 0),
-                ("run: |\n  ./gradlew --continue \\\n    sonar", [ci], None, 0),
                 # CI has not started, or was skipped: nobody is asked yet.
                 (no_sonar, [], None, 0),
                 (no_sonar, [check("build (17)", conclusion="skipped")], None, 0),

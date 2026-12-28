@@ -2443,9 +2443,11 @@ def runs_sonar(github, branch):
     try:
         answer, _ = github.request("GET", f"contents/{CI_WORKFLOW}?ref={urllib.parse.quote(branch, safe='')}")
         content = (answer or {}).get("content")
-        # A Gradle call outside comments, which may continue over several lines.
-        return content is None or bool(re.search(rb"^[^#\n]*gradlew(?:\\\n|[^\n])*\bsonar", base64.b64decode(content),
-                                                 re.MULTILINE))
+        if content is None:
+            return True
+        # The Gradle task as a word of its own, outside comments: not SONAR_TOKEN, nor -Dsonar.* properties.
+        workflow = re.sub(rb"(^|\s)#.*", b"", base64.b64decode(content), flags=re.MULTILINE)
+        return bool(re.search(rb"(?<![\w.-])sonar(?:qube)?(?![\w.-])", workflow))
     except (urllib.error.URLError, ValueError) as error:
         print(f"::warning::Could not read {CI_WORKFLOW} of {branch}: {error}")
         return True
