@@ -2454,7 +2454,15 @@ def run_commands(workflow):
             index += 1
         literal = value[0].startswith("|")
         value = [re.sub(r"(^|\s)#.*", "", line) for line in value]
-        commands += re.sub(r"\\\n", " ", "\n".join(value)).split("\n") if literal else [" ".join(value)]
+        if literal:
+            commands += "\n".join(value).replace("\\\n", " ").split("\n")
+            continue
+        command = " ".join(value).strip()
+        if command[:1] in ("'", '"') and len(command) > 1 and command[-1] == command[0]:
+            # A quoted YAML value: the shell never sees these quotes.
+            escaped = "''" if command[0] == "'" else '\\"'
+            command = command[1:-1].replace(escaped, command[0])
+        commands.append(command)
     return commands
 
 
@@ -2466,16 +2474,17 @@ def requests_sonar_task(command):
         words = list(lexer)
     except ValueError:  # A quote that ends on another line.
         words = command.split()
-    in_gradle = excluded = False
-    for word in words:
+    in_gradle, previous, requested, excluded = False, "", set(), set()
+    for word in words + [";"]:
         if word and set(word) <= set("();<>|&"):
-            in_gradle = False
-        elif word.rsplit("/", 1)[-1] in ("gradle", "gradlew"):
-            in_gradle, excluded = True, False
-        elif in_gradle:
-            if not excluded and word.rsplit(":", 1)[-1] in ("sonar", "sonarqube"):
+            if requested - excluded:
                 return True
-            excluded = word in ("-x", "--exclude-task")
+            in_gradle, requested, excluded = False, set(), set()
+        elif word.rsplit("/", 1)[-1] in ("gradle", "gradlew"):
+            in_gradle = True
+        elif in_gradle and word.rsplit(":", 1)[-1] in ("sonar", "sonarqube"):
+            (excluded if previous in ("-x", "--exclude-task") else requested).add(word.rsplit(":", 1)[-1])
+        previous = word
     return False
 
 
