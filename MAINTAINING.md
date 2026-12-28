@@ -274,7 +274,7 @@ People are asked last, so that nobody is notified about a pull request that is n
 reviewers by hand, maintainers included: a manual request skips this wait, and the check then asks nobody else. The review-policy
 check asks once every check on the head commit has passed (CI, Sonar's quality gate and the CLA included; the
 `review-policy` check aside), the checks the branch requires have reported, and, on pull requests from branches of the
-repo, the checks in `[review] wait_for_checks` (Sonar, which reports after CI) have too, and the AI review of that
+repo, Java CI has started (if it runs for the base branch) and any checks in `[review] wait_for_checks` have reported too, and the AI review of that
 commit is in without a change request (on the AI reviewer's own pull requests, once its check passed). The check runs
 on pull request events and reviews, so a pull request whose last check passes after those is asked on its next event.
 T0 asks nobody. On a T2 pull

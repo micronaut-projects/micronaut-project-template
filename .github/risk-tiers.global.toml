@@ -129,9 +129,10 @@ skip_authors = ["micronaut-build", "cliponaut[bot]:sync-files-"]
 # the lower branch.
 skip_ai_labels = ["type: merge-up"]
 # People are asked to review once every check on the head commit has passed, the checks the branch requires have
-# reported, and, on pull requests from branches of the repository, these checks too: Sonar reports after CI, and
-# forks get no Sonar analysis until a maintainer runs it.
-wait_for_checks = ["SonarCloud Code Analysis"]
+# reported, and, on pull requests from branches of the repository, Java CI has started and these checks have reported
+# too. Sonar does not belong here: it reports while its CI job still runs, and never on branches whose CI has no Sonar
+# step.
+wait_for_checks = []
 
 [automerge]
 # T0 pull requests in these repositories merge themselves, without a person's review, once an AI reviewer of [review]

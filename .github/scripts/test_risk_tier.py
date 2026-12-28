@@ -1466,7 +1466,8 @@ class RunBackfillTest(unittest.TestCase):
 
 class FakeReviewGitHub:
     def __init__(self, pull_request, reviews, files, load=None, checks=None, statuses=None, commit_pulls=None,
-                 commits=None):
+                 commits=None, ci_runs=()):
+        self.ci_runs = ci_runs
         self.pull_request, self.reviews, self.files, self.load = pull_request, reviews, files, load or {}
         self.commits = commits or {}
         self.checks, self.statuses, self.commit_pulls = checks or [], statuses or [], commit_pulls or []
@@ -1484,6 +1485,13 @@ class FakeReviewGitHub:
             self.deletes.append((path, data))
             return {}, ""
         self.gets.append(path)
+        if path == f"actions/workflows/gradle.yml/runs?event=pull_request&head_sha={HEAD}&per_page=100":
+            if isinstance(self.ci_runs, Exception):
+                raise self.ci_runs
+            return {"workflow_runs": [{"status": result if result in ("queued", "in_progress") else "completed",
+                                       "conclusion": result, "created_at": created_at,
+                                       "pull_requests": [{"number": number} for number in numbers]}
+                                      for result, created_at, *numbers in self.ci_runs]}, ""
         if "/check-runs" in path:
             return {"check_runs": self.checks, "total_count": len(self.checks)}, ""
         if path.endswith("/status") or "/status?" in path:
@@ -1499,6 +1507,9 @@ class FakeReviewGitHub:
 
     def paginate(self, path):
         return self.reviews
+
+    def events(self, number):
+        return [{"event": "ready_for_review", "created_at": "2026-12-01T12:00:00Z"}]
 
     def changed_files(self, number):
         return [{"filename": name} for name in self.files]
@@ -2011,20 +2022,54 @@ class RunReviewTest(unittest.TestCase):
         github = FakeReviewGitHub(dict(pull), approved, ["b/src/main/B.java"])
         self.assertEqual(self.run_review(github, enforce=True, tier="T2", extra_rules=owners), 0)
 
-    def test_branch_waits_for_sonar_and_required_checks_to_report(self):
+    def test_branch_waits_for_ci_and_required_checks_to_report(self):
         repo = {"full_name": "micronaut-projects/x"}
         pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [],
                 "head": {"sha": HEAD, "repo": repo}, "base": {"ref": "5.0.x", "repo": repo}}
-        github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"], checks=[check("Java CI passed")])
-        self.run_review(github, enforce=True)
-        self.assertEqual(github.posts, [])
-        github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"],
-                                  checks=[check("Java CI passed"), check("SonarCloud Code Analysis", app=SONAR)])
-        self.run_review(github, enforce=True)
-        self.assertEqual(len(github.posts), 1)
-        # A fork gets no Sonar analysis on its own, so it does not wait for it.
+        cla = [{"context": "license/cla", "state": "success"}]
+        before, after = "2026-12-01T11:00:00Z", "2026-12-01T12:00:01Z"
+        on_draft, ran = ("skipped", before), ("success", after)
+        passed, other = check("Java CI passed"), '[review]\nwait_for_checks = ["Other"]\n'
+        for runs, checks, rules, posts in (
+                # CI has not started since the draft was marked ready, or still runs: nobody is asked yet.
+                ([], [check("lint")], None, 0),
+                ([on_draft], [check("build", conclusion="skipped"), check("lint")], None, 0),
+                ([on_draft, ("queued", after)], [check("build", conclusion="skipped")], None, 0),
+                ([("success", before), ("queued", after)], [check("build")], None, 0),
+                # Another pull request with the same head commit has its own run.
+                ([("queued", after, 7), ("success", "2026-12-01T12:00:09Z", 8)], [check("build")], None, 0),
+                ([on_draft, ("in_progress", after)], [check("build", status="queued")], None, 0),
+                # The runs cannot be read: wait for the next event, unless there is no access to them at all.
+                (http_error(502), [passed], None, 0),
+                (http_error(403), [passed], None, 1),
+                ([ran], [passed, check("lint", status="in_progress")], None, 0),
+                # Old release lines run CI on drafts, and not again once they are ready.
+                ([("success", before)], [check("build")], None, 1),
+                # The template skips its own Java CI.
+                ([on_draft, ("skipped", after)], [check("build", conclusion="skipped")], None, 1),
+                # Sonar need not report, as old release lines have no Sonar step, but its failure counts.
+                ([on_draft, ran], [passed], None, 1),
+                ([ran], [passed, check("SonarCloud Code Analysis", app=SONAR)], None, 1),
+                ([ran], [passed, check("SonarCloud Code Analysis", conclusion="failure", app=SONAR)],
+                 None, 0),
+                # The checks in wait_for_checks must report.
+                ([ran], [passed], other, 0),
+                ([ran], [passed, check("Other", app=1)], other, 1)):
+            github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"], checks=checks, statuses=cla,
+                                      ci_runs=runs)
+            self.run_review(github, enforce=True, repository_rules_text=rules)
+            self.assertEqual(len(github.posts), posts, (runs, checks, rules))
+        # Java CI does not run for a base branch that is no release branch, as in a stack.
+        stacked = dict(pull, base={"ref": "feature", "repo": repo})
+        # The top of a stack has a run, as GitHub evaluates it against the base of the stack.
+        for runs, posts in (([], 1), ([("queued", after)], 0), ([ran], 1)):
+            github = FakeReviewGitHub(dict(stacked), [ai_review()], ["a/src/main/A.java"], checks=[check("lint")],
+                                      statuses=cla, ci_runs=runs)
+            self.run_review(github, enforce=True)
+            self.assertEqual(len(github.posts), posts, runs)
+        # The CI of a fork may wait for a maintainer to start it, so a fork does not wait for it.
         fork = dict(pull, head={"sha": HEAD, "repo": {"full_name": "someone/x"}})
-        github = FakeReviewGitHub(fork, [ai_review()], ["a/src/main/A.java"], checks=[check("Java CI passed")])
+        github = FakeReviewGitHub(fork, [ai_review()], ["a/src/main/A.java"], statuses=cla)
         self.run_review(github, enforce=True)
         self.assertEqual(len(github.posts), 1)
         # A check the branch requires waits until it reports, such as the CLA.
