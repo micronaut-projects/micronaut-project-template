@@ -93,6 +93,9 @@ task = "Build logic, CI, tests or repository maintenance that changes nothing us
 # It skips bots, issues whose type: label a person set, and edits that leave the title and description as they were.
 # Jev's choice is labelled only when its probability reaches this; an unsure answer leaves no type: label.
 min_probability = 0.6
+# Not read any more. Repositories that still run their own copy of the old risk-tier workflow validate these rules
+# and require it, so it stays until every repository has dropped that workflow.
+safe_at = 0.7
 
 [issues.criteria]
 bug = "Reports behaviour that is wrong: a crash, an error, a wrong result, or something that does not work as documented."
