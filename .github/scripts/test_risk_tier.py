@@ -1489,8 +1489,9 @@ class FakeReviewGitHub:
             if isinstance(self.ci_runs, Exception):
                 raise self.ci_runs
             return {"workflow_runs": [{"status": result if result in ("queued", "in_progress") else "completed",
-                                       "conclusion": result, "created_at": created_at}
-                                      for result, created_at in self.ci_runs]}, ""
+                                       "conclusion": result, "created_at": created_at,
+                                       "pull_requests": [{"number": number} for number in numbers]}
+                                      for result, created_at, *numbers in self.ci_runs]}, ""
         if "/check-runs" in path:
             return {"check_runs": self.checks, "total_count": len(self.checks)}, ""
         if path.endswith("/status") or "/status?" in path:
@@ -2035,6 +2036,8 @@ class RunReviewTest(unittest.TestCase):
                 ([on_draft], [check("build", conclusion="skipped"), check("lint")], None, 0),
                 ([on_draft, ("queued", after)], [check("build", conclusion="skipped")], None, 0),
                 ([("success", before), ("queued", after)], [check("build")], None, 0),
+                # Another pull request with the same head commit has its own run.
+                ([("queued", after, 7), ("success", "2026-12-01T12:00:09Z", 8)], [check("build")], None, 0),
                 ([on_draft, ("in_progress", after)], [check("build", status="queued")], None, 0),
                 # The runs cannot be read: wait for the next event, unless there is no access to them at all.
                 (http_error(502), [passed], None, 0),
@@ -2058,9 +2061,12 @@ class RunReviewTest(unittest.TestCase):
             self.assertEqual(len(github.posts), posts, (runs, checks, rules))
         # Java CI does not run for a base branch that is no release branch, as in a stack.
         stacked = dict(pull, base={"ref": "feature", "repo": repo})
-        github = FakeReviewGitHub(stacked, [ai_review()], ["a/src/main/A.java"], checks=[check("lint")], statuses=cla)
-        self.run_review(github, enforce=True)
-        self.assertEqual(len(github.posts), 1)
+        # The top of a stack has a run, as GitHub evaluates it against the base of the stack.
+        for runs, posts in (([], 1), ([("queued", after)], 0), ([ran], 1)):
+            github = FakeReviewGitHub(dict(stacked), [ai_review()], ["a/src/main/A.java"], checks=[check("lint")],
+                                      statuses=cla, ci_runs=runs)
+            self.run_review(github, enforce=True)
+            self.assertEqual(len(github.posts), posts, runs)
         # The CI of a fork may wait for a maintainer to start it, so a fork does not wait for it.
         fork = dict(pull, head={"sha": HEAD, "repo": {"full_name": "someone/x"}})
         github = FakeReviewGitHub(fork, [ai_review()], ["a/src/main/A.java"], statuses=cla)
