@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Unit tests for risk-tier.py. Run with: python3 .github/scripts/test_risk_tier.py"""
-import base64
 import importlib.util
 import json
 import os
@@ -1467,8 +1466,8 @@ class RunBackfillTest(unittest.TestCase):
 
 class FakeReviewGitHub:
     def __init__(self, pull_request, reviews, files, load=None, checks=None, statuses=None, commit_pulls=None,
-                 commits=None, contents=None):
-        self.contents = contents or {}
+                 commits=None, ci_runs=()):
+        self.ci_runs = ci_runs
         self.pull_request, self.reviews, self.files, self.load = pull_request, reviews, files, load or {}
         self.commits = commits or {}
         self.checks, self.statuses, self.commit_pulls = checks or [], statuses or [], commit_pulls or []
@@ -1486,6 +1485,12 @@ class FakeReviewGitHub:
             self.deletes.append((path, data))
             return {}, ""
         self.gets.append(path)
+        if path == f"actions/workflows/gradle.yml/runs?event=pull_request&head_sha={HEAD}&per_page=100":
+            if isinstance(self.ci_runs, Exception):
+                raise self.ci_runs
+            return {"workflow_runs": [{"status": result if result in ("queued", "in_progress") else "completed",
+                                       "conclusion": result, "created_at": created_at}
+                                      for result, created_at in self.ci_runs]}, ""
         if "/check-runs" in path:
             return {"check_runs": self.checks, "total_count": len(self.checks)}, ""
         if path.endswith("/status") or "/status?" in path:
@@ -1494,8 +1499,6 @@ class FakeReviewGitHub:
             return self.commit_pulls, ""
         if path.startswith("commits/"):
             return self.commits.get(path.split("/", 1)[1], {}), ""
-        if path.startswith("contents/") and path.split("/", 1)[1] in self.contents:
-            return {"content": base64.b64encode(self.contents[path.split("/", 1)[1]].encode()).decode()}, ""
         if "search/issues" in path:
             login = path.split("review-requested%3A", 1)[1].split("%20", 1)[0]
             return {"total_count": self.load.get(login, 0)}, ""
@@ -1503,6 +1506,9 @@ class FakeReviewGitHub:
 
     def paginate(self, path):
         return self.reviews
+
+    def events(self, number):
+        return [{"event": "ready_for_review", "created_at": "2026-12-01T12:00:00Z"}]
 
     def changed_files(self, number):
         return [{"filename": name} for name in self.files]
@@ -2015,20 +2021,43 @@ class RunReviewTest(unittest.TestCase):
         github = FakeReviewGitHub(dict(pull), approved, ["b/src/main/B.java"])
         self.assertEqual(self.run_review(github, enforce=True, tier="T2", extra_rules=owners), 0)
 
-    def test_branch_waits_for_sonar_and_required_checks_to_report(self):
+    def test_branch_waits_for_ci_and_required_checks_to_report(self):
         repo = {"full_name": "micronaut-projects/x"}
         pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [],
                 "head": {"sha": HEAD, "repo": repo}, "base": {"ref": "5.0.x", "repo": repo}}
-        github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"], checks=[check("Java CI passed")])
-        self.run_review(github, enforce=True)
-        self.assertEqual(github.posts, [])
-        github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"],
-                                  checks=[check("Java CI passed"), check("SonarCloud Code Analysis", app=SONAR)])
-        self.run_review(github, enforce=True)
-        self.assertEqual(len(github.posts), 1)
-        # A fork gets no Sonar analysis on its own, so it does not wait for it.
+        cla = [{"context": "license/cla", "state": "success"}]
+        before, after = "2026-12-01T11:00:00Z", "2026-12-01T12:00:01Z"
+        on_draft, ran = ("skipped", before), ("success", after)
+        passed, other = check("Java CI passed"), '[review]\nwait_for_checks = ["Other"]\n'
+        for runs, checks, rules, posts in (
+                # CI has not started since the draft was marked ready, or still runs: nobody is asked yet.
+                ([], [check("lint")], None, 0),
+                ([on_draft], [check("build", conclusion="skipped"), check("lint")], None, 0),
+                ([on_draft, ("queued", after)], [check("build", conclusion="skipped")], None, 0),
+                ([on_draft, ("in_progress", after)], [check("build", status="queued")], None, 0),
+                # The runs cannot be read: wait for the next event, unless there is no access to them at all.
+                (http_error(502), [passed], None, 0),
+                (http_error(403), [passed], None, 1),
+                ([ran], [passed, check("lint", status="in_progress")], None, 0),
+                # Old release lines run CI on drafts, and not again once they are ready.
+                ([("success", before)], [check("build")], None, 1),
+                # The template skips its own Java CI.
+                ([on_draft, ("skipped", after)], [check("build", conclusion="skipped")], None, 1),
+                # Sonar need not report, as old release lines have no Sonar step, but its failure counts.
+                ([on_draft, ran], [passed], None, 1),
+                ([ran], [passed, check("SonarCloud Code Analysis", app=SONAR)], None, 1),
+                ([ran], [passed, check("SonarCloud Code Analysis", conclusion="failure", app=SONAR)],
+                 None, 0),
+                # The checks in wait_for_checks must report.
+                ([ran], [passed], other, 0),
+                ([ran], [passed, check("Other", app=1)], other, 1)):
+            github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"], checks=checks, statuses=cla,
+                                      ci_runs=runs)
+            self.run_review(github, enforce=True, repository_rules_text=rules)
+            self.assertEqual(len(github.posts), posts, (runs, checks, rules))
+        # The CI of a fork may wait for a maintainer to start it, so a fork does not wait for it.
         fork = dict(pull, head={"sha": HEAD, "repo": {"full_name": "someone/x"}})
-        github = FakeReviewGitHub(fork, [ai_review()], ["a/src/main/A.java"], checks=[check("Java CI passed")])
+        github = FakeReviewGitHub(fork, [ai_review()], ["a/src/main/A.java"], statuses=cla)
         self.run_review(github, enforce=True)
         self.assertEqual(len(github.posts), 1)
         # A check the branch requires waits until it reports, such as the CLA.
@@ -2038,55 +2067,6 @@ class RunReviewTest(unittest.TestCase):
             if path.startswith("rules/") else github.reviews)
         self.run_review(github, enforce=True)
         self.assertEqual(github.posts, [])
-
-    def test_runs_sonar_reads_the_task_of_the_workflow(self):
-        for workflow, expected in (
-                ("run: ./gradlew sonar --continue", True),
-                ("run: ./gradlew check sonarqube", True),
-                ("run: gradle sonar", True),
-                ("run: |\n  \"./gradlew\" sonar", True),
-                ("run: ./gradlew sonar -x test && echo done", True),
-                ("run: \"./gradlew sonar\"", True),
-                ("run: '\"./gradlew\" sonar'", True),
-                ("run: ./gradlew check sonar -x sonar", False),
-                ("run: ./gradlew check -x sonar; ./gradlew sonar", True),
-                ("run: ./gradlew check -x sonar", False),
-                ("run: ./gradlew check && echo sonar", False),
-                ("run: |\n  ./gradlew \\\n    :sonar", True),
-                ("run: >-\n  ./gradlew\n  sonar", True),
-                ("steps:\n  - name: Analyse\n    run: |\n      ./gradlew check\n\n      ./gradlew sonar\n    env: x", True),
-                ("run: ./gradlew check", False),
-                ("steps:\n  - run: ./gradlew check\n    name: Build without sonar", False),
-                ("steps:\n  - name: Build without sonar\n    run: |\n      ./gradlew check\n      echo no sonar", False),
-                ("run: ./gradlew check # sonar is disabled", False),
-                ("# run: ./gradlew sonar\nrun: ./gradlew check", False),
-                ("env:\n  SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}\nrun: ./gradlew check -Dsonar.skip=true", False)):
-            github = FakeReviewGitHub({}, [], [], contents={".github/workflows/gradle.yml?ref=5.0.x": workflow})
-            self.assertEqual(rt.runs_sonar(github, "5.0.x"), expected, workflow)
-        # Unknown: wait.
-        self.assertTrue(rt.runs_sonar(FakeReviewGitHub({}, [], []), "5.0.x"))
-
-    def test_branch_without_a_sonar_step_waits_for_ci_only(self):
-        repo = {"full_name": "micronaut-projects/x"}
-        pull = {"user": {"login": "sdelamo"}, "requested_reviewers": [], "requested_teams": [],
-                "head": {"sha": HEAD, "repo": repo}, "base": {"ref": "5.0.x", "repo": repo}}
-        no_sonar = "run: ./gradlew check"
-        ci, cla = check("build (17)"), [{"context": "license/cla", "state": "success"}]
-        more = '[review]\nwait_for_checks = ["SonarCloud Code Analysis", "Other"]\n'
-        for workflow, checks, rules, posts in (
-                (no_sonar, [ci], None, 1),
-                ("run: ./gradlew sonar --continue", [ci], None, 0),
-                # CI has not started, or was skipped: nobody is asked yet.
-                (no_sonar, [], None, 0),
-                (no_sonar, [check("build (17)", conclusion="skipped")], None, 0),
-                (no_sonar, [ci, check("build (21)", status="in_progress")], None, 0),
-                # Other checks to wait for still count.
-                (no_sonar, [ci], more, 0),
-                (no_sonar, [ci, check("Other", app=1)], more, 1)):
-            github = FakeReviewGitHub(dict(pull), [ai_review()], ["a/src/main/A.java"], checks=checks, statuses=cla,
-                                      contents={".github/workflows/gradle.yml?ref=5.0.x": workflow})
-            self.run_review(github, enforce=True, repository_rules_text=rules)
-            self.assertEqual(len(github.posts), posts, (workflow, checks, rules))
 
     def test_rule_owners_replace_codeowners(self):
         policy = rt.review_rules({"review": {"owners": [{"paths": ["a/**"], "owners": ["x"]}]}})
