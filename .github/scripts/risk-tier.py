@@ -96,6 +96,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import sys
 import time
 import tomllib
@@ -2457,6 +2458,27 @@ def run_commands(workflow):
     return commands
 
 
+def requests_sonar_task(command):
+    """Whether a shell command line calls Gradle with the Sonar task, other than to exclude it."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split, lexer.commenters = True, ""
+    try:
+        words = list(lexer)
+    except ValueError:  # A quote that ends on another line.
+        words = command.split()
+    in_gradle = excluded = False
+    for word in words:
+        if word and set(word) <= set("();<>|&"):
+            in_gradle = False
+        elif word.rsplit("/", 1)[-1] in ("gradle", "gradlew"):
+            in_gradle, excluded = True, False
+        elif in_gradle:
+            if not excluded and word.rsplit(":", 1)[-1] in ("sonar", "sonarqube"):
+                return True
+            excluded = word in ("-x", "--exclude-task")
+    return False
+
+
 def runs_sonar(github, branch):
     """Whether the CI workflow of a branch has a Sonar step. True when that cannot be told, so that a review request
     waits rather than going out early."""
@@ -2465,8 +2487,7 @@ def runs_sonar(github, branch):
         content = (answer or {}).get("content")
         if content is None:
             return True
-        # The task as a word of its own in a Gradle call, so not a -Dsonar.* property.
-        return any(re.search(r"gradlew\s[^;&|]*(?<![\w.-])sonar(?:qube)?(?![\w.-])", command)
+        return any(requests_sonar_task(command)
                    for command in run_commands(base64.b64decode(content).decode("utf-8", "replace")))
     except (urllib.error.URLError, ValueError) as error:
         print(f"::warning::Could not read {CI_WORKFLOW} of {branch}: {error}")

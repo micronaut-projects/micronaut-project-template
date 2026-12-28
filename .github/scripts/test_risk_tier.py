@@ -2043,6 +2043,11 @@ class RunReviewTest(unittest.TestCase):
         for workflow, expected in (
                 ("run: ./gradlew sonar --continue", True),
                 ("run: ./gradlew check sonarqube", True),
+                ("run: gradle sonar", True),
+                ("run: |\n  \"./gradlew\" sonar", True),
+                ("run: ./gradlew sonar -x test && echo done", True),
+                ("run: ./gradlew check -x sonar", False),
+                ("run: ./gradlew check && echo sonar", False),
                 ("run: |\n  ./gradlew \\\n    :sonar", True),
                 ("run: >-\n  ./gradlew\n  sonar", True),
                 ("steps:\n  - name: Analyse\n    run: |\n      ./gradlew check\n\n      ./gradlew sonar\n    env: x", True),
