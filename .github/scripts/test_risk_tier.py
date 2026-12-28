@@ -2045,7 +2045,10 @@ class RunReviewTest(unittest.TestCase):
                 ("run: ./gradlew check sonarqube", True),
                 ("run: |\n  ./gradlew \\\n    :sonar", True),
                 ("run: >-\n  ./gradlew\n  sonar", True),
+                ("steps:\n  - name: Analyse\n    run: |\n      ./gradlew check\n\n      ./gradlew sonar\n    env: x", True),
                 ("run: ./gradlew check", False),
+                ("steps:\n  - run: ./gradlew check\n    name: Build without sonar", False),
+                ("steps:\n  - name: Build without sonar\n    run: |\n      ./gradlew check\n      echo no sonar", False),
                 ("run: ./gradlew check # sonar is disabled", False),
                 ("# run: ./gradlew sonar\nrun: ./gradlew check", False),
                 ("env:\n  SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}\nrun: ./gradlew check -Dsonar.skip=true", False)):

@@ -2437,6 +2437,26 @@ def strict_permission(github, login):
     return (answer or {}).get("role_name") or (answer or {}).get("permission") or "none"
 
 
+def run_commands(workflow):
+    """The command lines of the ``run`` steps of a workflow, without comments. Continued lines are joined, as are the
+    lines of a folded (``>``) or plain value; only a literal (``|``) block keeps its lines apart."""
+    commands, lines, index = [], workflow.splitlines(), 0
+    while index < len(lines):
+        step = re.match(r"((?:\s|- )*)run:\s*(.*)", lines[index])
+        index += 1
+        if not step:
+            continue
+        value = [step.group(2)]
+        while index < len(lines) and (not lines[index].strip()
+                                      or len(lines[index]) - len(lines[index].lstrip()) > len(step.group(1))):
+            value.append(lines[index].strip())
+            index += 1
+        literal = value[0].startswith("|")
+        value = [re.sub(r"(^|\s)#.*", "", line) for line in value]
+        commands += re.sub(r"\\\n", " ", "\n".join(value)).split("\n") if literal else [" ".join(value)]
+    return commands
+
+
 def runs_sonar(github, branch):
     """Whether the CI workflow of a branch has a Sonar step. True when that cannot be told, so that a review request
     waits rather than going out early."""
@@ -2445,9 +2465,9 @@ def runs_sonar(github, branch):
         content = (answer or {}).get("content")
         if content is None:
             return True
-        # The Gradle task as a word of its own, outside comments: not SONAR_TOKEN, nor -Dsonar.* properties.
-        workflow = re.sub(rb"(^|\s)#.*", b"", base64.b64decode(content), flags=re.MULTILINE)
-        return bool(re.search(rb"(?<![\w.-])sonar(?:qube)?(?![\w.-])", workflow))
+        # The task as a word of its own in a Gradle call, so not a -Dsonar.* property.
+        return any(re.search(r"gradlew\s[^;&|]*(?<![\w.-])sonar(?:qube)?(?![\w.-])", command)
+                   for command in run_commands(base64.b64decode(content).decode("utf-8", "replace")))
     except (urllib.error.URLError, ValueError) as error:
         print(f"::warning::Could not read {CI_WORKFLOW} of {branch}: {error}")
         return True
